@@ -16,8 +16,9 @@ variable "admin_ssh_key_path" {
 }
 
 variable "ssh_allowed_cidr" {
-  description = "CIDR allowed to SSH (your home IP, e.g. 203.0.113.5/32)."
+  description = "CIDR allowed to SSH. \"*\" = any IP (login is still key-only); or one IP, e.g. 203.0.113.5/32."
   type        = string
+  default     = "*"
 }
 
 variable "relay_ports" {

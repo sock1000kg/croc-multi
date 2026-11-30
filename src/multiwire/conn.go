@@ -16,7 +16,7 @@ type Conn interface {
 }
 
 // commConn adapts croc's comm.Comm (which already does the "croc" + length
-// framing) to Conn.
+// framing for TCP messages) to Conn.
 type commConn struct{ c *comm.Comm }
 
 func (x commConn) Send(b []byte) error      { return x.c.Send(b) }

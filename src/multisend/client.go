@@ -172,12 +172,21 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 		return err
 	}
 
-	// kickPending KICKs any receiver still mid-PAKE when the lobby ends.
-	// Normally there is none.
-	// It only happens if a ready receiver left and a new one took its slot just
-	// before the MEMBER_LEFT reaches the sender (the case drainEvents can't see).
-	// That receiver never gets the dataKey, so without the KICK it would only take DATA it can't use until the hub
-	// drops it as stalled.
+	// kickPending KICKs any receiver still pending (PAKE, approval or "ready"
+	// not done) when the lobby ends. Normally there is none.
+	//
+	// It happens because the hub frees a leaving member's slot before it sends
+	// MEMBER_LEFT, so the sender can get a newcomer's MEMBER_JOINED first:
+	//
+	//	A ready, B pending. A disconnects: the hub frees A's slot.
+	//	C takes the slot: MEMBER_JOINED(C) arrives. MEMBER_LEFT(A) is still on its way.
+	//	B becomes ready: ready = {A, B}, pending = {C}.
+	//	drainEvents finds nothing queued, so the lobby ends with C pending.
+	//
+	// C never gets the dataKey, so it can't decrypt DATA, but the hub would
+	// still copy every DATA frame to it and slow the fan-out until it drops C
+	// as stalled. When MEMBER_LEFT(A) arrives later, A is handled as an
+	// ordinary disconnect during the transfer.
 	lb.kickPending()
 	ready := lb.ready
 
