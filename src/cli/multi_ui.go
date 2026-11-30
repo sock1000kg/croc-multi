@@ -53,12 +53,17 @@ type peerView struct {
 	state  string // joined, ready, receiving, done, failed, left
 	reason string
 
-	ready     bool      // got the dataKey and said ready
-	bytes     int64     // plaintext bytes it reported written
-	speed     float64   // smoothed bytes/s
-	lastBytes int64     // for the speed estimate
-	lastAt    time.Time //
-	end       time.Time // when it finished (done/failed/left)
+	ready   bool         // got the dataKey and said ready
+	bytes   int64        // plaintext bytes it reported written
+	speed   float64      // bytes/s over the last speedWindow
+	samples []rateSample // recent reports, for speed
+	end     time.Time    // when it finished (done/failed/left)
+}
+
+// rateSample is one progress report: when it arrived and its byte count.
+type rateSample struct {
+	at    time.Time
+	bytes int64
 }
 
 // Refresh periods for the progress line: in place on a terminal, a plain
@@ -66,7 +71,10 @@ type peerView struct {
 const (
 	sendUITick       = 500 * time.Millisecond
 	sendUIPlainEvery = 5 * time.Second
-	speedSmoothing   = 0.3 // weight of the newest sample
+	// speedWindow is how far back the speed looks. speedMinSpan is the
+	// shortest span it trusts; before that it uses the average since start.
+	speedWindow  = 3 * time.Second
+	speedMinSpan = time.Second
 )
 
 func newSendUI(want int) *sendUI {
@@ -176,23 +184,36 @@ func (u *sendUI) update(p multisend.PeerProgress) {
 	}
 }
 
-// sample records a progress report and updates the smoothed speed.
+// sample records a progress report and updates the speed.
+//
+// The speed is the bytes gained over the last speedWindow of reports, not
+// the gap between two reports. Reports leave the receiver every 500 ms but
+// can arrive together (one TCP read on the sender), and dividing by that
+// microsecond gap showed thousands of MB/s for a receiver at KB/s. Over a
+// 3 s span one bunched pair moves the result by a few percent at most.
 func (u *sendUI) sample(v *peerView, bytes int64, now time.Time) {
-	if !v.lastAt.IsZero() {
-		if dt := now.Sub(v.lastAt).Seconds(); dt > 0 && bytes >= v.lastBytes {
-			inst := float64(bytes-v.lastBytes) / dt
-			if v.speed == 0 {
-				v.speed = inst
-			} else {
-				v.speed = speedSmoothing*inst + (1-speedSmoothing)*v.speed
-			}
-		}
+	if n := len(v.samples); n > 0 && bytes < v.samples[n-1].bytes {
+		v.samples = nil // a count going back is not a rate; start over
+	}
+	v.bytes = bytes
+	v.samples = append(v.samples, rateSample{at: now, bytes: bytes})
+	// Drop samples older than the window, but keep the newest of those as
+	// the base, so the span covers the whole window.
+	cut := now.Add(-speedWindow)
+	i := 0
+	for i+1 < len(v.samples) && !v.samples[i+1].at.After(cut) {
+		i++
+	}
+	v.samples = v.samples[i:]
+	if span := now.Sub(v.samples[0].at); span >= speedMinSpan {
+		v.speed = float64(bytes-v.samples[0].bytes) / span.Seconds()
 	} else if !u.start.IsZero() {
+		// Too few reports yet: average since "sending", which is a local
+		// clock and is not affected by bunching.
 		if dt := now.Sub(u.start).Seconds(); dt > 0 {
 			v.speed = float64(bytes) / dt
 		}
 	}
-	v.bytes, v.lastBytes, v.lastAt = bytes, bytes, now
 }
 
 // event prints one line, keeping the progress line below it.

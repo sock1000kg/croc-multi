@@ -129,3 +129,29 @@ func TestTruncateWidth(t *testing.T) {
 		}
 	}
 }
+
+// Two reports that arrive together (one TCP read on the sender) must not
+// show a huge speed: the rate is taken over a time window, not per report.
+func TestSendUISpeedIgnoresBunchedReports(t *testing.T) {
+	u, _, now := fakeSendUI(1)
+	at := func(d time.Duration) { *now = now.Add(d) }
+	u.update(multisend.PeerProgress{ID: 2, Addr: "192.0.2.1", State: "joined"})
+	u.update(multisend.PeerProgress{ID: 2, Name: "slow", State: "ready"})
+	u.update(multisend.PeerProgress{State: "sending", Total: 1 << 30})
+
+	// The receiver writes 50 kB/s and reports every 500 ms, but every
+	// second pair of reports arrives 1 µs apart.
+	var bytes int64
+	for i := range 20 {
+		bytes += 25_000
+		if i%2 == 0 {
+			at(999 * time.Millisecond)
+		} else {
+			at(time.Microsecond)
+		}
+		u.update(multisend.PeerProgress{ID: 2, Bytes: bytes, State: "receiving"})
+	}
+	if got := u.peers[2].speed; got < 40_000 || got > 60_000 {
+		t.Fatalf("speed = %.0f B/s, want about 50000", got)
+	}
+}

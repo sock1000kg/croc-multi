@@ -57,7 +57,7 @@ func registerMultiSend(app *cli.App) {
 			// Bọc action gốc của lệnh send
 			origAction := cmd.Action
 			cmd.Action = func(c *cli.Context) error {
-				// Nếu có --receivers > 0 thì kích hoạt luồng multi-send của N
+				// Nếu có --receivers > 0 thì kích hoạt luồng multi-send
 				if c.Int("receivers") > 0 {
 					return sendMulti(c)
 				}
