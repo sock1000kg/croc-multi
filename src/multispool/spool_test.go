@@ -251,3 +251,15 @@ func TestConcurrentReaders(t *testing.T) {
 		t.Fatal("Size is zero")
 	}
 }
+
+func TestSharedDirIsNotSwept(t *testing.T) {
+	dir := t.TempDir()
+	live := filepath.Join(dir, "other-relay.spool")
+	if err := os.WriteFile(live, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newTestManager(t, Config{Dir: dir, Shared: true})
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("shared dir was swept: %v", err)
+	}
+}

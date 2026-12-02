@@ -1,16 +1,20 @@
 package multihub_test
 
-// Behavior tests for the hub (milestone M1a, docs/phan-cong.md). They use only
+// Behavior tests for the hub (milestone M1a, docs/phan-cong.md; disk buffer,
+// START/STOP and no room lock from plan-v2, phan-cong-v2.md §3.3). They use only
 // the public API from docs/contracts.md §5.2 (New, Serve, Pipe, Conn) and the
 // wire format from §2, so they keep passing however the hub is built inside.
 
 import (
 	"bytes"
 	"encoding/binary"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/schollz/croc/v11/src/multihub"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
@@ -25,8 +29,9 @@ const (
 	tPing         = multiwire.TypePing
 	tError        = multiwire.TypeError
 	tKick         = multiwire.TypeKick
+	tStart        = multiwire.TypeStart
+	tStop         = multiwire.TypeStop
 
-	errRoomLocked = multiwire.ErrRoomLocked
 	errRoomFull   = multiwire.ErrRoomFull
 	errNoSender   = multiwire.ErrNoSender
 	errBadFrame   = multiwire.ErrBadFrame
@@ -63,8 +68,10 @@ func decode(b []byte) frame {
 	return frame{typ: f.Type, from: f.From, to: f.To, payload: f.Payload}
 }
 
-func defaultConfig() multihub.Config {
-	return multihub.Config{MaxReceivers: 16, QueueBytes: 8 << 20, StallTimeout: 30 * time.Second}
+// defaultConfig keeps each test's spool files in its own temp dir, so a
+// test can check that they are deleted.
+func defaultConfig(t *testing.T) multihub.Config {
+	return multihub.Config{MaxReceivers: 16, StallTimeout: 30 * time.Second, Spool: multispool.Config{Dir: t.TempDir(), MinFreeBytes: -1}}
 }
 
 // client is one well-behaved participant: its frames are read in the
@@ -190,10 +197,28 @@ func ackID(t *testing.T, f frame) uint16 {
 
 func u16(id uint16) []byte { return binary.LittleEndian.AppendUint16(nil, id) }
 
+// start asks the hub to stream the room's DATA to member id from record k.
+func (c *client) start(id uint16, k uint64) {
+	c.t.Helper()
+	c.send(frame{typ: tStart, payload: multiwire.StartPayload(id, k)})
+}
+
+// expectNothing checks that no frame arrives for a short while.
+func (c *client) expectNothing() {
+	c.t.Helper()
+	select {
+	case f, ok := <-c.frames:
+		if ok {
+			c.t.Fatalf("unexpected frame type %d (payload %q)", f.typ, f.payload)
+		}
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
 func roomName(t *testing.T) string { return "multi:" + t.Name() }
 
 func TestDataReachesEveryReceiver(t *testing.T) {
-	h := multihub.New(defaultConfig())
+	h := multihub.New(defaultConfig(t))
 	room := roomName(t)
 	sender := joinSender(t, h, room, 3)
 
@@ -208,6 +233,7 @@ func TestDataReachesEveryReceiver(t *testing.T) {
 			t.Fatalf("MEMBER_JOINED for %d, want %d", got, id)
 		}
 		receivers = append(receivers, r)
+		sender.start(id, 0)
 	}
 
 	payload := []byte("ciphertext the hub must not touch")
@@ -221,7 +247,7 @@ func TestDataReachesEveryReceiver(t *testing.T) {
 }
 
 func TestDirectGoesOnlyToItsTarget(t *testing.T) {
-	h := multihub.New(defaultConfig())
+	h := multihub.New(defaultConfig(t))
 	room := roomName(t)
 	sender := joinSender(t, h, room, 2)
 	a, aID := joinReceiver(t, h, room)
@@ -242,20 +268,22 @@ func TestDirectGoesOnlyToItsTarget(t *testing.T) {
 	}
 
 	// a must see neither DIRECT: its next frame is the DATA sent after them.
+	sender.start(aID, 0)
+	sender.start(bID, 0)
 	sender.send(frame{typ: tData, payload: []byte("x")})
 	a.expect(tData)
 	b.expect(tData)
 }
 
 func TestReceiverBeforeSenderGetsNoSender(t *testing.T) {
-	h := multihub.New(defaultConfig())
+	h := multihub.New(defaultConfig(t))
 	r := connect(t, h, roomName(t))
 	r.send(frame{typ: tJoin, payload: joinPayload(roleReceiver, 0)})
 	r.expectError(errNoSender)
 }
 
 func TestRoomFull(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := defaultConfig(t)
 	cfg.MaxReceivers = 2
 	h := multihub.New(cfg)
 	room := roomName(t)
@@ -268,22 +296,144 @@ func TestRoomFull(t *testing.T) {
 	extra.expectError(errRoomFull)
 }
 
-func TestRoomLocksAfterFirstData(t *testing.T) {
-	h := multihub.New(defaultConfig())
+// plan-v2 D1/D15: no room lock. A receiver that joins after DATA started is
+// served from the spool, from the record the sender STARTs it at, and then
+// gets live records as they arrive.
+func TestLateReceiverIsServedFromItsStartRecord(t *testing.T) {
+	h := multihub.New(defaultConfig(t))
 	room := roomName(t)
 	sender := joinSender(t, h, room, 3)
-	r, _ := joinReceiver(t, h, room)
+	for i := range 3 {
+		sender.send(frame{typ: tData, payload: []byte{byte(i)}})
+	}
 
-	sender.send(frame{typ: tData, payload: []byte("first chunk")})
-	r.expect(tData) // the hub has certainly processed DATA by now
+	late, id := joinReceiver(t, h, room)
+	sender.expect(tMemberJoined)
+	sender.start(id, 1)
+	for _, want := range []byte{1, 2} {
+		if f := late.expect(tData); !bytes.Equal(f.payload, []byte{want}) || f.from != senderID {
+			t.Fatalf("got record %x from %d, want %x", f.payload, f.from, want)
+		}
+	}
+	sender.send(frame{typ: tData, payload: []byte{3}})
+	if f := late.expect(tData); !bytes.Equal(f.payload, []byte{3}) {
+		t.Fatalf("live record %x, want 03", f.payload)
+	}
+}
 
-	late := connect(t, h, room)
-	late.send(frame{typ: tJoin, payload: joinPayload(roleReceiver, 0)})
-	late.expectError(errRoomLocked)
+func TestReceiverGetsNoDataUntilStarted(t *testing.T) {
+	h := multihub.New(defaultConfig(t))
+	room := roomName(t)
+	sender := joinSender(t, h, room, 2)
+	r, id := joinReceiver(t, h, room)
+	sender.expect(tMemberJoined)
+	sender.send(frame{typ: tData, payload: []byte("a")})
+	r.expectNothing()
+
+	// Control frames still flow to a receiver that is not started.
+	sender.send(frame{typ: tDirect, to: id, payload: []byte("pake")})
+	r.expect(tDirect)
+
+	sender.start(id, 0)
+	r.expect(tData)
+}
+
+func TestStopThenStartAgain(t *testing.T) {
+	h := multihub.New(defaultConfig(t))
+	room := roomName(t)
+	sender := joinSender(t, h, room, 1)
+	r, id := joinReceiver(t, h, room)
+	sender.expect(tMemberJoined)
+	sender.start(id, 0)
+	sender.send(frame{typ: tData, payload: []byte{0}})
+	r.expect(tData)
+
+	sender.send(frame{typ: tStop, payload: multiwire.StopPayload(id)})
+	// Make sure the hub handled STOP before more DATA: the DIRECT goes
+	// through the same queue as STOP.
+	sender.send(frame{typ: tDirect, to: id, payload: []byte("sync")})
+	r.expect(tDirect)
+	sender.send(frame{typ: tData, payload: []byte{1}})
+	sender.send(frame{typ: tData, payload: []byte{2}})
+	r.expectNothing()
+
+	// START again replays from the given record.
+	sender.start(id, 1)
+	for _, want := range []byte{1, 2} {
+		if f := r.expect(tData); !bytes.Equal(f.payload, []byte{want}) {
+			t.Fatalf("after re-START got %x, want %x", f.payload, want)
+		}
+	}
+}
+
+func TestBadStartIsRefusedRoomStays(t *testing.T) {
+	h := multihub.New(defaultConfig(t))
+	room := roomName(t)
+	sender := joinSender(t, h, room, 1)
+	r, id := joinReceiver(t, h, room)
+	sender.expect(tMemberJoined)
+	sender.send(frame{typ: tStart, payload: []byte{1}})
+	sender.expectError(errBadFrame)
+	sender.start(99, 0) // unknown member: ignored
+	sender.start(id, 0)
+	sender.send(frame{typ: tData, payload: []byte("x")})
+	r.expect(tData)
+}
+
+func TestSpoolDeletedWhenSenderLeaves(t *testing.T) {
+	cfg := defaultConfig(t)
+	h := multihub.New(cfg)
+	room := roomName(t)
+	sender := joinSender(t, h, room, 1)
+	sender.send(frame{typ: tData, payload: []byte("x")})
+	r, id := joinReceiver(t, h, room)
+	sender.start(id, 0)
+	r.expect(tData)
+	if files, _ := filepath.Glob(filepath.Join(cfg.Spool.Dir, "*")); len(files) != 1 {
+		t.Fatalf("spool files while the room is open: %v", files)
+	}
+	sender.conn.Close()
+	r.expectError(errSenderGone)
+	r.expectClosed()
+	if files, _ := filepath.Glob(filepath.Join(cfg.Spool.Dir, "*")); len(files) != 0 {
+		t.Fatalf("spool files left after the sender left: %v", files)
+	}
+}
+
+func TestOversizeJoinIsRefused(t *testing.T) {
+	cfg := defaultConfig(t)
+	cfg.Spool.MaxRoomBytes = multispool.Reservation(1 << 20)
+	h := multihub.New(cfg)
+	room := roomName(t)
+	c := connect(t, h, room)
+	c.send(frame{typ: tJoin, payload: multiwire.JoinSenderPayload(1, 2<<20)})
+	if f := c.expect(tError); f.payload[0] != errBadFrame || !strings.Contains(string(f.payload[1:]), "larger than this relay's buffer") {
+		t.Fatalf("got ERROR %q", f.payload)
+	}
+	c.expectClosed()
+
+	// The room name is free again, and a JOIN that fits gets in.
+	ok := connect(t, h, room)
+	ok.send(frame{typ: tJoin, payload: multiwire.JoinSenderPayload(1, 1<<20)})
+	ok.expect(tJoinAck)
+}
+
+func TestDataBeyondJoinSizeClosesRoom(t *testing.T) {
+	h := multihub.New(defaultConfig(t))
+	room := roomName(t)
+	sender := joinSender(t, h, room, 1) // announces 0 bytes: 1 MiB of overhead allowed
+	chunk := make([]byte, 60<<10)
+	for range 20 {
+		if err := sender.conn.Send(encode(frame{typ: tData, payload: chunk})); err != nil {
+			break
+		}
+	}
+	sender.expectError(errBadFrame)
+	sender.expectClosed()
 }
 
 func TestKickClosesConnectionAndFreesSlot(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := defaultConfig(t)
 	cfg.MaxReceivers = 1
 	h := multihub.New(cfg)
 	room := roomName(t)
@@ -297,7 +447,8 @@ func TestKickClosesConnectionAndFreesSlot(t *testing.T) {
 
 	// The only slot is free again, and the new member's DATA arrives normally.
 	// (All Pipe connections share one "address", like users behind one NAT.)
-	again, _ := joinReceiver(t, h, room)
+	again, againID := joinReceiver(t, h, room)
+	sender.start(againID, 0)
 	sender.send(frame{typ: tData, payload: []byte("x")})
 	again.expect(tData)
 }
@@ -311,7 +462,7 @@ func TestReceiverCannotActAsSender(t *testing.T) {
 		{"KICK", frame{typ: tKick, payload: append(u16(senderID), 0)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := multihub.New(defaultConfig())
+			h := multihub.New(defaultConfig(t))
 			room := roomName(t)
 			joinSender(t, h, room, 2)
 			r, _ := joinReceiver(t, h, room)
@@ -322,7 +473,7 @@ func TestReceiverCannotActAsSender(t *testing.T) {
 }
 
 func TestSenderLeavingClosesRoom(t *testing.T) {
-	h := multihub.New(defaultConfig())
+	h := multihub.New(defaultConfig(t))
 	room := roomName(t)
 	sender := joinSender(t, h, room, 2)
 	r, _ := joinReceiver(t, h, room)
@@ -333,15 +484,17 @@ func TestSenderLeavingClosesRoom(t *testing.T) {
 	r.expectClosed()
 }
 
+// A receiver that stops reading never slows the sender or the others: the
+// sender's DATA goes to the spool, and only the stuck receiver's own Send
+// blocks, until StallTimeout drops it.
 func TestStalledReceiverIsDroppedOthersFinish(t *testing.T) {
-	cfg := defaultConfig()
-	cfg.QueueBytes = 64 << 10
+	cfg := defaultConfig(t)
 	cfg.StallTimeout = 300 * time.Millisecond
 	h := multihub.New(cfg)
 	room := roomName(t)
 	sender := joinSender(t, h, room, 3)
-	good1, _ := joinReceiver(t, h, room)
-	good2, _ := joinReceiver(t, h, room)
+	good1, id1 := joinReceiver(t, h, room)
+	good2, id2 := joinReceiver(t, h, room)
 
 	// The stalled receiver reads its JOIN_ACK and then never reads again.
 	stuck := dial(t, h, room)
@@ -356,27 +509,23 @@ func TestStalledReceiverIsDroppedOthersFinish(t *testing.T) {
 	for range 3 {
 		sender.expect(tMemberJoined)
 	}
+	for _, id := range []uint16{id1, id2, stuckID} {
+		sender.start(id, 0)
+	}
 
-	// Send ~3x the queue size. Without the stall kick this blocks forever.
 	const n = 200
-	sent := make(chan error, 1)
-	go func() {
-		chunk := make([]byte, 1024)
+	start := time.Now()
+	chunk := make([]byte, 1024)
+	for range n {
+		sender.send(frame{typ: tData, payload: chunk})
+	}
+	if d := time.Since(start); d > cfg.StallTimeout {
+		t.Fatalf("the sender was held back by the stuck receiver (%v)", d)
+	}
+	for _, r := range []*client{good1, good2} {
 		for range n {
-			if err := sender.conn.Send(encode(frame{typ: tData, payload: chunk})); err != nil {
-				sent <- err
-				return
-			}
+			r.expect(tData)
 		}
-		sent <- nil
-	}()
-	select {
-	case err := <-sent:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * cfg.StallTimeout):
-		t.Fatal("sender stayed blocked: stalled receiver was never dropped")
 	}
 
 	// MEMBER_LEFT payload: memberID u16 | reason u8 (1 = kicked for being slow).
@@ -384,22 +533,18 @@ func TestStalledReceiverIsDroppedOthersFinish(t *testing.T) {
 	if want := append(u16(stuckID), 1); !bytes.Equal(left.payload, want) {
 		t.Fatalf("MEMBER_LEFT payload %x, want %x", left.payload, want)
 	}
-	for _, r := range []*client{good1, good2} {
-		for range n {
-			r.expect(tData)
-		}
-	}
 }
 
 func TestSilentClientIsDroppedAnsweringClientStays(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := defaultConfig(t)
 	cfg.PingInterval = 50 * time.Millisecond
 	cfg.IdleTimeout = 300 * time.Millisecond
 	h := multihub.New(cfg)
 	room := roomName(t)
 	sender := joinSender(t, h, room, 2)
-	good, _ := joinReceiver(t, h, room)
+	good, goodID := joinReceiver(t, h, room)
 	sender.expect(tMemberJoined)
+	sender.start(goodID, 0)
 
 	// The silent receiver reads everything (so it is not "slow") but never
 	// sends anything back, like a client that ignores PING or has gone dead.
@@ -442,7 +587,7 @@ func TestSilentClientIsDroppedAnsweringClientStays(t *testing.T) {
 }
 
 func TestReceiverTakingDataIsNotIdle(t *testing.T) {
-	cfg := defaultConfig()
+	cfg := defaultConfig(t)
 	cfg.PingInterval = 50 * time.Millisecond
 	cfg.IdleTimeout = 300 * time.Millisecond
 	h := multihub.New(cfg)
@@ -462,7 +607,8 @@ func TestReceiverTakingDataIsNotIdle(t *testing.T) {
 			}
 		}
 	}()
-	sender.expect(tMemberJoined)
+	joined := sender.expect(tMemberJoined)
+	sender.start(binary.LittleEndian.Uint16(joined.payload), 0)
 
 	// Stream DATA for several idle timeouts.
 	for end := time.Now().Add(4 * cfg.IdleTimeout); time.Now().Before(end); {
@@ -489,7 +635,7 @@ func TestSenderBadSizeFrameGetsErrorAndClose(t *testing.T) {
 		{"too short", []byte{tData, 0, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := multihub.New(defaultConfig())
+			h := multihub.New(defaultConfig(t))
 			room := roomName(t)
 			sender := joinSender(t, h, room, 2)
 			r, _ := joinReceiver(t, h, room)
@@ -517,13 +663,14 @@ func TestReceiverBadSizeFrameGetsErrorAndIsDropped(t *testing.T) {
 		{"too short", []byte{tDirect, 0, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := multihub.New(defaultConfig())
+			h := multihub.New(defaultConfig(t))
 			room := roomName(t)
 			sender := joinSender(t, h, room, 2)
 			bad, badID := joinReceiver(t, h, room)
 			sender.expect(tMemberJoined)
-			good, _ := joinReceiver(t, h, room)
+			good, goodID := joinReceiver(t, h, room)
 			sender.expect(tMemberJoined)
+			sender.start(goodID, 0)
 
 			if err := bad.conn.Send(tc.raw); err != nil {
 				t.Fatal(err)

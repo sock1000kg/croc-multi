@@ -190,6 +190,14 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 	lb.kickPending()
 	ready := lb.ready
 
+	// The hub streams its buffer only to receivers the sender STARTs. Until
+	// resume lands (V1c), everyone starts at the first record.
+	for id := range ready {
+		if err := link.Send(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(id, 0)}); err != nil {
+			return err
+		}
+	}
+
 	// "sending" starts the CLI's clock (phan-cong.md, "Định dạng chung"). It
 	// goes out before the watchers start, so any done/failed/left the CLI
 	// sees belongs to the transfer, not to the lobby.

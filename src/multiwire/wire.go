@@ -66,7 +66,7 @@ const (
 
 // Error codes, the first payload byte of a TypeError frame.
 const (
-	ErrRoomLocked uint8 = 1 // Deprecated (plan-v2 D1): the hub stops sending it in V1b; then code 1 stays reserved
+	// 1 was room-locked; removed with the lobby (plan-v2 D1). Never reuse it.
 	ErrRoomFull   uint8 = 2 // the room already has the sender's requested receiver count
 	ErrNoSender   uint8 = 3 // no sender in this room (yet); receivers retry this one
 	ErrKickedSlow uint8 = 4 // reserved: a stalled receiver is closed without a frame

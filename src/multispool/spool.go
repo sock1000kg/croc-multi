@@ -58,6 +58,12 @@ type Config struct {
 	MaxRoomBytes  int64
 	MaxTotalBytes int64
 	MinFreeBytes  int64
+
+	// Shared marks a Dir that other processes may use at the same time (the
+	// default temp dir, tests): NewManager then skips its startup sweep,
+	// which would delete their live spools. A relay's own --multi-spool-dir
+	// is not shared, so leftovers of a crash are swept there.
+	Shared bool
 }
 
 // Manager hands out spools and accounts for their reservations. One per relay.
@@ -69,8 +75,9 @@ type Manager struct {
 	written  int64 // bytes already on disk out of reserved
 }
 
-// NewManager creates cfg.Dir and deletes every spool file in it: a spool
-// left there belongs to a room that died with the previous relay process.
+// NewManager creates cfg.Dir and, unless cfg.Shared, deletes every spool
+// file in it: a spool left there belongs to a room that died with the
+// previous relay process.
 func NewManager(cfg Config) (*Manager, error) {
 	if cfg.Dir == "" {
 		return nil, errors.New("multispool: empty Dir")
@@ -90,6 +97,9 @@ func NewManager(cfg Config) (*Manager, error) {
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return nil, err
 	}
+	if cfg.Shared {
+		return &Manager{cfg: cfg}, nil
+	}
 	entries, err := os.ReadDir(cfg.Dir)
 	if err != nil {
 		return nil, err
@@ -103,6 +113,9 @@ func NewManager(cfg Config) (*Manager, error) {
 	}
 	return &Manager{cfg: cfg}, nil
 }
+
+// MaxRoomBytes is the largest reservation one room may make.
+func (m *Manager) MaxRoomBytes() int64 { return m.cfg.MaxRoomBytes }
 
 // Reservation returns how many bytes a room of total plaintext bytes
 // reserves: the payload plus room for nonces, tags and frame headers

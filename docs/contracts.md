@@ -76,34 +76,39 @@ type u8 | flags u8 | from u16 | to u16 | payload
 - **Người nhận vào trước khi có người gửi:** hub trả `no-sender`; client thử lại mỗi 5 giây
   trong tối đa 30 giây (6 lần). Mỗi lần thử tính vào giới hạn 120 lượt vào/phút theo IP, nên
   nhịp 5 giây cho phép tới 10 người nhận chung một IP (NAT) cùng chờ.
-- **Khóa phòng ở hub:** chỉ một quy tắc tự động: sau khi người gửi gửi `DATA` đầu tiên, hub
-  trả `room-locked` cho `JOIN` mới (người vào muộn cũng không giải mã được gì).
+- **Không khóa phòng** (plan-v2 D1): người vào sau khi đã có `DATA` vẫn vào được; người gửi
+  quyết định có `START` họ hay không. Số người tối đa vẫn là `maxReceivers` (`room-full`).
+- **Đệm đĩa** (plan-v2, `src/multispool`): mỗi phòng có một file đệm, giữ chỗ theo `totalSize`
+  trong `JOIN` của người gửi. Không đủ chỗ thì hub trả `bad-frame` với lý do
+  (`file larger than this relay's buffer (X GB)` hoặc `relay buffer is full, try again later`)
+  rồi đóng. Người gửi gửi `DATA` quá phần đã báo thì hub trả `bad-frame` và đóng phòng. File đệm
+  bị xóa khi người gửi thoát, **trước** khi gửi `sender-gone`.
 - **Chặn người lạ là việc của người gửi** (không có khung `LOCK`): người gửi duyệt từng
   người (`--approve`) và tự đếm số người đã duyệt. Khi từ chối một người, hoặc khi đã đủ
   `--receivers N`, người gửi gửi `reject` (`"refused"`/`"locked"`) qua `DIRECT` để người
   nhận thật thấy lý do, rồi gửi `KICK` để hub **đóng kết nối ngay**, kể cả khi client của
   người đó cố giữ máy. Chỉ `reject` thôi là chưa đủ vì nó chỉ là một thông điệp.
 - Hub không tự khóa theo số người: chỗ trống do người bị `KICK` hoặc tự rời được nhả lại.
-- Hết `--timeout` mà chưa bắt đầu thì người gửi thoát, hub đóng phòng (`sender-gone`).
-  `--timeout` chỉ bao phòng chờ; khi đã bắt đầu truyền thì không còn hạn tổng.
-- **Áp lực ngược:** mỗi người nhận có hàng đợi gửi ra khoảng **8 MB**, tính theo số khung
-  (`QueueBytes / 32 KB`, tức 256 khung với 8 MB, vì mỗi khung `DATA` ≈ 32 KB). Khi bất kỳ
-  hàng đợi nào đầy, hub ngừng đọc từ người gửi. Hàng đợi của một người nhận **đầy liên tục
-  trong 30 giây** (không nhận thêm được khung nào) thì người đó bị loại: hub **đóng kết nối**
-  của người đó (không gửi `ERROR kicked-slow`, vì người không đọc thì cũng không nhận được nó)
-  và gửi `MEMBER_LEFT` (lý do 1) cho người gửi. Việc kiểm tra chỉ chạy khi hub đang cố đưa
-  khung vào hàng đợi đó.
+- **Mỗi người nhận một tốc độ:** `DATA` của người gửi vào file đệm ngay, không chờ ai. Mỗi người
+  nhận có một goroutine ghi riêng: gửi khung điều khiển trước (`JOIN_ACK`, `DIRECT`, `PING`,
+  `ERROR`; hàng đợi 64 khung), còn lại là bản ghi tiếp theo trong file đệm, từ chỗ `START` gần
+  nhất. `START`/`STOP` đi cùng hàng đợi đó, nên sau `STOP` không còn bản ghi cũ nào lọt ra.
+- **Người nhận kẹt:** một lệnh gửi tới một người nhận bị chặn quá `--multi-stall-timeout`
+  (30 giây) thì người đó bị loại: hub **đóng kết nối** (không gửi `ERROR kicked-slow`) và gửi
+  `MEMBER_LEFT` lý do 1. Người khác và người gửi không bị chậm theo.
 - `PING`: hub gửi mỗi 15 giây; không nhận được khung nào từ một client trong 60 giây thì coi
   là chết: hub đóng kết nối (người nhận: `MEMBER_LEFT` lý do 0 cho người gửi; người gửi:
   phòng đóng, `sender-gone`).
   - **Client phải trả lời mỗi `PING` của hub bằng một `PING`** (khung rỗng, `to` = 0). Đây là
-    cách duy nhất để một client đang chờ (chờ PAKE, chờ duyệt, chờ người gửi bấm Enter) cho
+    cách duy nhất để một client đang chờ (chờ PAKE, chờ duyệt, chờ `START`) cho
     hub biết nó còn sống; người nhận không gửi gì thì bị loại sau 60 giây.
   - Hub **không** trả lời `PING` của client (tránh hai bên trả lời nhau mãi). Client vẫn có
     thể tự gửi `PING` bất cứ lúc nào để giữ kết nối.
 - Người gửi thoát: hub gửi `ERROR sender-gone` cho mọi người nhận rồi đóng phòng.
 - Giới hạn cấu hình được trên `croc relay`: `--multi-max-receivers` (mặc định **16**),
-  `--multi-queue-mb` (8), `--multi-stall-timeout` (30s); khung ≤ 64 KB.
+  `--multi-stall-timeout` (30s); khung ≤ 64 KB. `--multi-queue-mb` không còn tác dụng (bỏ ở
+  V1b-2, cùng lúc thêm các cờ đệm đĩa). Chưa có cờ thì file đệm nằm ở
+  `os.TempDir()/croc-multi`, giới hạn 5 GiB tổng và chừa 512 MiB trống.
 - **Hub không phạt theo IP.** Nhiều người có thể chung một IP (NAT của trường, quán cà phê),
   và tên phòng là băm của code nên ai tới được phòng đều đã biết code; hub không có cách đúng
   để phân biệt người lạ với bạn bè. Chống làm phiền là việc của người gửi (mục 3.5).

@@ -5,26 +5,35 @@
 // A room holds one sender (member ID 1) and up to N receivers (IDs 2, 3, ...).
 // The hub only routes; it never decrypts anything:
 //
-//	DATA    sender → every receiver (one upload, N copies)
-//	DIRECT  sender ↔ one receiver   (PAKE, session key, ready/done/fail)
-//	KICK    sender → hub            (close one receiver)
+//	DATA        sender → the room's disk buffer → every started receiver
+//	START/STOP  sender → hub        (stream the buffer to one receiver from record k / stop)
+//	DIRECT      sender ↔ one receiver (PAKE, session key, ready/done/fail)
+//	KICK        sender → hub        (close one receiver)
 //	MEMBER_JOINED / MEMBER_LEFT     hub → sender
 //
-// Every receiver has a bounded outgoing queue drained by its own writer
-// goroutine. When a queue is full the hub stops reading from the sender, so
-// TCP backpressure slows the sender to the slowest receiver; a receiver whose
-// queue stays full for StallTimeout is dropped. Frame layouts live in
-// src/multiwire.
+// plan-v2 (phan-cong-v2.md §3.3): DATA is appended to the room's spool
+// (src/multispool) and never waits for receivers. Each receiver has its own
+// writer goroutine that sends its control frames first and otherwise the next
+// spool record from where the sender STARTed it, at that receiver's own pace.
+// A receiver whose single Send blocks for StallTimeout is dropped; nobody else
+// is slowed. The spool is deleted when the sender leaves. Frame layouts live
+// in src/multiwire.
 package multihub
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	log "github.com/schollz/croc/v11/src/logger"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
@@ -50,15 +59,32 @@ func errorFrame(code uint8, msg string) []byte {
 	return encode(multiwire.ErrorFrame(code, msg))
 }
 
+// controlQueueLen is how many control items (ACK, DIRECT, PING, ERROR,
+// START/STOP) may wait for one receiver's writer. DATA never goes through it.
+const controlQueueLen = 64
+
+// item is one entry of a member's control queue. Exactly one field is set,
+// except the zero item, which means "close after this" (the sender-gone and
+// KICK paths use it).
+type item struct {
+	frame []byte  // an encoded frame to send
+	start *uint64 // START: stream the spool from this record, replacing any current stream
+	stop  bool    // STOP: no more DATA until the next START
+}
+
 // One connected receiver
 type member struct {
 	id   uint16
 	conn Conn
 
-	// When the sender broadcasts data,
-	// the hub pushes the data into each member's queue.
-	// A dedicated background writer goroutine pulls from queue and writes to conn
-	queue chan []byte
+	// control is drained by the member's writer goroutine, the only place
+	// that calls conn.Send. START and STOP travel through it too, so the
+	// writer switches streams between two frames and never sends a stale
+	// record after a STOP.
+	control chan item
+
+	// delivered counts DATA bytes written to this member (for STATS, V1b-2).
+	delivered atomic.Uint64
 
 	// closed when the writer goroutine exits, signaling that member is disconnected
 	gone chan struct{}
@@ -76,10 +102,10 @@ type room struct {
 	// Sender alwasy has ID = 1, so this starts at 2
 	nextID uint16
 
-	// When the first DATA frame is sent, room is locked from entering
-	locked bool
-
 	maxReceivers uint8
+
+	// spool holds every DATA frame of the room, encoded, for its whole life.
+	spool *multispool.Spool
 }
 
 // Default limits, from docs/contracts.md §2.3. They become flags on
@@ -98,13 +124,17 @@ type Config struct {
 	// JOIN, never more. At most 255, because JOIN_ACK carries it in one byte.
 	MaxReceivers int
 
-	// QueueBytes is the outgoing buffer per receiver. When any receiver's
-	// buffer is full the hub stops reading from the sender (backpressure).
+	// Deprecated: ignored since the disk buffer (plan-v2). Removed with the
+	// --multi-queue-mb flag in V1b-2.
 	QueueBytes int
 
-	// StallTimeout is how long a receiver's buffer may stay full before the
+	// StallTimeout is how long one Send to a receiver may block before the
 	// hub drops that receiver.
 	StallTimeout time.Duration
+
+	// Spool is where rooms buffer their DATA and how much they may use. An
+	// empty Dir means DefaultSpoolDir, shared with other relays on the host.
+	Spool multispool.Config
 
 	// PingInterval is how often the hub sends PING to every client. Clients
 	// answer each PING with a PING (contracts.md §2.3), which keeps idle
@@ -124,6 +154,28 @@ type Hub struct {
 	cfg   Config
 	mu    sync.Mutex
 	rooms map[string]*room
+
+	spoolOnce sync.Once
+	spools    *multispool.Manager
+	spoolErr  error
+}
+
+// DefaultSpoolDir is where rooms buffer DATA when Config.Spool.Dir is empty.
+func DefaultSpoolDir() string { return filepath.Join(os.TempDir(), "croc-multi") }
+
+// spoolManager creates the spool manager on first use, so New keeps its
+// error-free signature; a failure refuses every sender with a clear error.
+func (hub *Hub) spoolManager() (*multispool.Manager, error) {
+	hub.spoolOnce.Do(func() {
+		cfg := hub.cfg.Spool
+		if cfg.Dir == "" {
+			// Other relays and tests on this host may use it too, so no
+			// startup sweep there (it would delete their live spools).
+			cfg.Dir, cfg.Shared = DefaultSpoolDir(), true
+		}
+		hub.spools, hub.spoolErr = multispool.NewManager(cfg)
+	})
+	return hub.spools, hub.spoolErr
 }
 
 // New returns a hub with no rooms. Zero Config fields get the defaults above.
@@ -201,7 +253,7 @@ func (hub *Hub) Serve(roomName string, c Conn) error {
 			maxReceivers = join.MaxReceivers
 		}
 
-		return hub.serveSender(roomName, c, maxReceivers)
+		return hub.serveSender(roomName, c, maxReceivers, join.TotalSize)
 
 	case multiwire.RoleReceiver:
 		return hub.serveReceiver(roomName, c)
@@ -213,11 +265,12 @@ func (hub *Hub) Serve(roomName string, c Conn) error {
 	}
 }
 
-// serveSender creates the room, ACKs the sender, then loops reading its
-// frames: DATA is fanned out, DIRECT forwarded to one receiver, KICK drops a
-// receiver. When the sender leaves, every receiver gets ERROR sender-gone and
-// the room is deleted.
-func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8) error {
+// serveSender creates the room and its spool, ACKs the sender, then loops
+// reading its frames: DATA goes to the spool, START/STOP steer one receiver's
+// stream, DIRECT is forwarded to one receiver, KICK drops a receiver. When the
+// sender leaves, the spool is deleted, every receiver gets ERROR sender-gone
+// and the room is deleted.
+func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8, total int64) error {
 	hubRoom := &room{
 		name:         roomName,
 		sender:       c,
@@ -236,10 +289,26 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8) error {
 	}
 	hub.rooms[roomName] = hubRoom
 	hub.mu.Unlock()
-	log.Infof("multi room %s created by %s (max %d receivers)", shortRoom(roomName), c.RemoteAddr(), maxReceivers)
+
+	// The disk buffer, sized from the JOIN (D14). Opened after the room is
+	// claimed, so two senders racing for one room never both reserve space.
+	spool, err := hub.openSpool(roomName, total)
+	if err != nil {
+		hub.mu.Lock()
+		delete(hub.rooms, roomName)
+		hub.mu.Unlock()
+		log.Infof("multi room %s refused for %s: %v", shortRoom(roomName), c.RemoteAddr(), err)
+		_ = c.Send(errorFrame(multiwire.ErrBadFrame, err.Error()))
+		return err
+	}
+	hubRoom.spool = spool
+	log.Infof("multi room %s created by %s (max %d receivers, %d bytes)", shortRoom(roomName), c.RemoteAddr(), maxReceivers, total)
 
 	// When sender leaves, notify all receivers and delete room
 	defer func() {
+		// Close the spool first: every receiver's stream ends here, so none
+		// reads on after sender-gone, and the file is deleted.
+		_ = spool.Close()
 		hub.mu.Lock()
 		delete(hub.rooms, roomName)
 		log.Infof("multi room %s closed (sender left, %d receivers still connected)", shortRoom(roomName), len(hubRoom.members))
@@ -256,8 +325,8 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8) error {
 
 		// send msg to room members before closing connection
 		for _, m := range localMembers {
-			_ = hub.enqueue(m, errorFrame(multiwire.ErrSenderGone, "sender disconnected"))
-			_ = hub.enqueue(m, nil) // nil = close after this
+			_ = hub.enqueue(m, item{frame: errorFrame(multiwire.ErrSenderGone, "sender disconnected")})
+			_ = hub.enqueue(m, item{}) // close after this
 		}
 	}()
 
@@ -307,22 +376,32 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8) error {
 
 		switch f.Type {
 		case multiwire.TypeData:
-			//Lock room when the first DATA arrive to copy member conns to local
-			hub.mu.Lock()
-			hubRoom.locked = true
-			localMembers := make([]*member, 0, len(hubRoom.members))
-
-			for _, m := range hubRoom.members {
-				localMembers = append(localMembers, m)
+			// Stored encoded, with From set, so a writer sends it as is.
+			if err := spool.Append(encode(multiwire.Frame{Type: multiwire.TypeData, From: multiwire.SenderID, Payload: f.Payload})); err != nil {
+				log.Infof("multi room %s: closing, buffer: %v", shortRoom(roomName), err)
+				_ = c.Send(errorFrame(multiwire.ErrBadFrame, "more data than the JOIN announced"))
+				return err
 			}
-			hub.mu.Unlock()
 
-			// Fan out DATA to all members
-			dataFrame := encode(multiwire.Frame{Type: multiwire.TypeData, From: multiwire.SenderID, Payload: f.Payload})
-			for _, m := range localMembers {
-				if err := hub.enqueue(m, dataFrame); errors.Is(err, errStalled) {
-					hub.dropMember(hubRoom, m.id, multiwire.LeftSlow, true)
-				}
+		case multiwire.TypeStart, multiwire.TypeStop:
+			var id uint16
+			it := item{stop: true}
+			if f.Type == multiwire.TypeStart {
+				var k uint64
+				id, k, err = multiwire.ParseStart(f.Payload)
+				it = item{start: &k}
+			} else {
+				id, err = multiwire.ParseStop(f.Payload)
+			}
+			if err != nil {
+				_ = c.Send(errorFrame(multiwire.ErrBadFrame, "bad-frame"))
+				continue
+			}
+			hub.mu.Lock()
+			m := hubRoom.members[id]
+			hub.mu.Unlock()
+			if m != nil { // a member that already left: nothing to steer
+				_ = hub.enqueue(m, it)
 			}
 
 		case multiwire.TypeKick:
@@ -338,9 +417,9 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8) error {
 			m := hub.removeMember(hubRoom, id)
 			if m != nil {
 				select {
-				// let the receiver read what's left in queue, then close
-				case m.queue <- nil:
-				//if queue full, kick immediately
+				// let the receiver read its pending control frames, then close
+				case m.control <- item{}:
+				// if the queue is full, kick immediately
 				default:
 					m.conn.Close()
 				}
@@ -352,16 +431,10 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8) error {
 			hub.mu.Unlock()
 
 			if m != nil {
-				_ = hub.enqueue(
-					m,
-					encode(
-						multiwire.Frame{
-							Type:    multiwire.TypeDirect,
-							From:    multiwire.SenderID,
-							To:      m.id,
-							Payload: f.Payload,
-						},
-					))
+				direct := encode(multiwire.Frame{Type: multiwire.TypeDirect, From: multiwire.SenderID, To: m.id, Payload: f.Payload})
+				if errors.Is(hub.enqueue(m, item{frame: direct}), errStalled) {
+					hub.dropMember(hubRoom, m.id, multiwire.LeftSlow, true)
+				}
 			}
 
 		case multiwire.TypePing:
@@ -386,11 +459,6 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 		log.Debugf("multi room %s: join refused from %s: no-sender", shortRoom(roomName), c.RemoteAddr())
 		_ = c.Send(errorFrame(multiwire.ErrNoSender, "no sender in this room yet"))
 		return errors.New("no-sender")
-	case hubRoom.locked:
-		hub.mu.Unlock()
-		log.Debugf("multi room %s: join refused from %s: room-locked", shortRoom(roomName), c.RemoteAddr())
-		_ = c.Send(errorFrame(multiwire.ErrRoomLocked, "the transfer already started"))
-		return errors.New("room-locked")
 	case len(hubRoom.members) >= int(hubRoom.maxReceivers):
 		hub.mu.Unlock()
 		log.Debugf("multi room %s: join refused from %s: room-full", shortRoom(roomName), c.RemoteAddr())
@@ -399,10 +467,10 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 	}
 
 	m := &member{
-		id:    hubRoom.nextID,
-		conn:  c,
-		queue: make(chan []byte, queueLen(hub.cfg)),
-		gone:  make(chan struct{}),
+		id:      hubRoom.nextID,
+		conn:    c,
+		control: make(chan item, controlQueueLen),
+		gone:    make(chan struct{}),
 	}
 	hubRoom.nextID++
 	hubRoom.members[m.id] = m
@@ -417,30 +485,17 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 		touch = ic.touch
 	}
 
-	// Writer goroutine: the ONLY place that calls m.conn.Send.
-	// nil in the queue = "close after this" (the sender-gone cleanup in serveSender uses it).
-	go func() {
-		defer close(m.gone)
-		defer m.conn.Close()
-		for f := range m.queue {
-			if f == nil || m.conn.Send(f) != nil {
-				return
-			}
-			if f[0] == multiwire.TypeData {
-				touch()
-			}
-		}
-	}()
+	go hub.writer(hubRoom, m, touch)
 
 	// JOIN_ACK goes through the queue too, so it always arrives before any
 	// DATA/DIRECT. Payload: version u8 | memberID u16 | maxReceivers u8
 	ack := []byte{multiwire.Version, 0, 0, hubRoom.maxReceivers}
 	binary.LittleEndian.PutUint16(ack[1:3], m.id)
-	_ = hub.enqueue(m, encode(multiwire.Frame{Type: multiwire.TypeJoinAck, Payload: ack}))
+	_ = hub.enqueue(m, item{frame: encode(multiwire.Frame{Type: multiwire.TypeJoinAck, Payload: ack})})
 
-	// PING this receiver every PingInterval through its queue, until its
-	// writer goroutine exits (m.gone). If the queue is full, DATA is flowing
-	// and a PING adds nothing, so skip it instead of blocking.
+	// PING this receiver every PingInterval through its control queue, until
+	// its writer goroutine exits (m.gone). If the queue is full, frames are
+	// flowing and a PING adds nothing, so skip it instead of blocking.
 	go func() {
 		tick := time.NewTicker(hub.cfg.PingInterval)
 		defer tick.Stop()
@@ -451,7 +506,7 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 				return
 			case <-tick.C:
 				select {
-				case m.queue <- ping: // try to put a PING in this receiver's queue
+				case m.control <- item{frame: ping}: // try to put a PING in this receiver's queue
 				default: // if the queue is full, give up right now
 				}
 			}
@@ -479,7 +534,7 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 			// leak). If the queue is full, the writer is mid-Send on the
 			// closed conn and exits on its own.
 			select {
-			case m.queue <- nil:
+			case m.control <- item{}:
 			default:
 			}
 			return err
@@ -487,12 +542,12 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 		f, err := multiwire.Decode(raw)
 		if err != nil {
 			log.Debugf("multi room %s: bad frame from member %d (%d bytes), dropping it", shortRoom(roomName), m.id, len(raw))
-			_ = hub.enqueue(m, errorFrame(multiwire.ErrBadFrame, "invalid frame size"))
+			_ = hub.enqueue(m, item{frame: errorFrame(multiwire.ErrBadFrame, "invalid frame size")})
 
 			// We can't use dropMember here cus we want the receiver to receive their error reason first
 			// dropMember is used for cases where the receiver is cut (KICK, STALL)
 			// -> cant change its code to enqueue
-			_ = hub.enqueue(m, nil)
+			_ = hub.enqueue(m, item{})
 			<-m.gone
 			hub.dropMember(hubRoom, m.id, multiwire.LeftNetwork, true)
 		}
@@ -504,22 +559,122 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 		case multiwire.TypePing:
 			// keep-alive, nothing to do
 		default: // DATA, KICK, a second JOIN, unknown types
-			_ = hub.enqueue(m, errorFrame(multiwire.ErrBadFrame, "not allowed for receivers"))
+			_ = hub.enqueue(m, item{frame: errorFrame(multiwire.ErrBadFrame, "not allowed for receivers")})
 		}
 	}
 }
 
-// queueLen turns the byte budget into a channel capacity. DATA frames are
-// ~32 KB, so 8 MB ≈ 256 frames.
-func queueLen(cfg Config) int {
-	n := max(cfg.QueueBytes/multiwire.ChunkSize, 1)
-	return n
+// openSpool reserves a room's disk buffer and turns the spool's errors into
+// the message the sender prints (D14).
+func (hub *Hub) openSpool(room string, total int64) (*multispool.Spool, error) {
+	spools, err := hub.spoolManager()
+	if err != nil {
+		return nil, fmt.Errorf("relay buffer unavailable: %w", err)
+	}
+	spool, err := spools.Open(room, total)
+	switch {
+	case errors.Is(err, multispool.ErrRoomTooLarge):
+		return nil, fmt.Errorf("file larger than this relay's buffer (%.1f GB)", float64(spools.MaxRoomBytes())/1e9)
+	case errors.Is(err, multispool.ErrSpoolFull):
+		return nil, errors.New("relay buffer is full, try again later")
+	}
+	return spool, err
 }
 
-// Func to add encoded Frame, which is []byte, into a member's queue
-func (hub *Hub) enqueue(member *member, data []byte) error {
+// writer is a member's only sender: it sends the member's control items
+// first, and between them the next spool record of its current stream.
+// It exits, closing m.gone and the connection, on a close item, a failed
+// Send, or a Send that blocks for StallTimeout (then the member is dropped
+// as slow).
+func (hub *Hub) writer(r *room, m *member, touch func()) {
+	defer close(m.gone)
+	defer m.conn.Close()
+
+	var data <-chan []byte // the current stream; nil = not started or STOPped
+	stopStream := func() {}
+	defer func() { stopStream() }()
+
+	for {
+		var it item
+		select {
+		case it = <-m.control: // control first, so a STOP takes effect before more DATA
+		default:
+			select {
+			case it = <-m.control:
+			case rec, ok := <-data:
+				if !ok { // spool closed: sender-gone follows on control
+					data = nil
+					continue
+				}
+				if !hub.send(r, m, rec) {
+					return
+				}
+				m.delivered.Add(uint64(len(rec)))
+				// A delivered DATA frame proves the receiver is alive (see
+				// idleConn.touch). Only DATA counts: a dead peer's kernel buffer
+				// swallows tiny PINGs for a long time, but DATA fills it quickly
+				// and then the stall check takes over.
+				touch()
+				continue
+			}
+		}
+		switch {
+		case it.frame != nil:
+			if !hub.send(r, m, it.frame) {
+				return
+			}
+		case it.start != nil:
+			stopStream()
+			data, stopStream = stream(r.spool, *it.start)
+		case it.stop:
+			stopStream()
+			data, stopStream = nil, func() {}
+		default: // close after this
+			return
+		}
+	}
+}
+
+// send writes one frame to m, dropping m as slow if the write blocks for
+// StallTimeout. A deadline would not work: src/comm clears it on every read.
+func (hub *Hub) send(r *room, m *member, frame []byte) bool {
+	// dropMember runs inside the timer, before anything else sees the
+	// connection fail, so the sender learns "slow" and not "quit". It also
+	// closes the connection, which unblocks the Send.
+	stall := time.AfterFunc(hub.cfg.StallTimeout, func() { hub.dropMember(r, m.id, multiwire.LeftSlow, true) })
+	err := m.conn.Send(frame)
+	return stall.Stop() && err == nil
+}
+
+// stream reads spool records from k in its own goroutine and hands them over
+// one at a time. stop ends the goroutine; the channel closes when the spool
+// does.
+func stream(spool *multispool.Spool, k uint64) (<-chan []byte, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan []byte)
+	go func() {
+		defer close(ch)
+		r := spool.NewReader(k)
+		for {
+			rec, err := r.Next(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case ch <- rec:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ch, cancel
+}
+
+// enqueue adds an item to a member's control queue, waiting at most
+// StallTimeout when it is full.
+func (hub *Hub) enqueue(member *member, it item) error {
 	select {
-	case member.queue <- data:
+	case member.control <- it:
 		return nil
 	case <-member.gone:
 		return errMemberGone
@@ -530,7 +685,7 @@ func (hub *Hub) enqueue(member *member, data []byte) error {
 		defer timer.Stop()
 
 		select {
-		case member.queue <- data:
+		case member.control <- it:
 			return nil
 		case <-timer.C:
 			return errStalled

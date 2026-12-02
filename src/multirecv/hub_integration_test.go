@@ -2,6 +2,7 @@ package multirecv_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -71,6 +72,11 @@ func TestSenderHubTwoReceivers(t *testing.T) {
 		frame, err := sender.Receive()
 		if err != nil || len(frame) < 6 || frame[0] != multiwire.TypeMemberJoined {
 			t.Fatalf("member: %x %v", frame, err)
+		}
+		// The hub streams its buffer only to receivers the sender STARTs.
+		start, _ := multiwire.Encode(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(binary.LittleEndian.Uint16(frame[6:]), 0)})
+		if err := sender.Send(start); err != nil {
+			t.Fatal(err)
 		}
 	}
 	data := bytes.Repeat([]byte("sender through hub\n"), 6000)
