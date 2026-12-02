@@ -27,7 +27,7 @@ Cách tính:
 |---|---|---|---|---|
 | 1 | Nguyen-Do | 57.07 | 44.1 | 5.7 MB/s |
 | 2 | Nguyen-Do | 78.00 | 32.3 | 4.1 MB/s |
-| 3 | chưa rõ (máy Linux, ảnh chụp không thấy tên) | 55.54 | 45.3 | 5.8 MB/s |
+| 3 | jits-devops-computer | 55.54 | 45.3 | 5.8 MB/s |
 
 ## 2. multi-send, 1 người nhận
 
@@ -53,22 +53,49 @@ Giây và Mbit/s theo dòng `bench: role=send-peer` của người gửi; "Cả 
 
 Mọi lượt: 3/3 `done`, không lỗi.
 
+## Tổng hợp (Mbit/s mỗi người nhận)
+
+"Số lần": số kết quả dùng để tính (ở N = 3, mỗi lần chạy cho 3 kết quả, một cho mỗi người nhận).
+Ô chỉ có 1–2 lần đo thì chưa đủ tin cậy.
+
+| Cách gửi | Người nhận | Số lần | Trung bình | Trung vị | Các lần đo |
+|---|---|---|---|---|---|
+| croc 1-1 | Nguyen-Do | 2 | 38.2 | 38.2 | 44.1, 32.3 |
+| croc 1-1 | jits-devops-computer | 1 | 45.3 | 45.3 | 45.3 |
+| croc 1-1 | LongRonaldo | 0 | — | — | |
+| **croc 1-1** | **tất cả** | **3** | **40.6** | **44.1** | |
+| multi N = 1 | Nguyen-Do | 1 | 37.7 | 37.7 | 37.7 |
+| multi N = 1 | jits-devops-computer | 2 | 23.0 | 23.0 | 25.7, 20.3 |
+| multi N = 1 | LongRonaldo | 0 | — | — | |
+| **multi N = 1** | **tất cả** | **3** | **27.9** | **25.7** | |
+| multi N = 3 | Nguyen-Do | 3 | 17.7 | 15.7 | 15.7, 14.5, 23.0 |
+| multi N = 3 | jits-devops-computer | 3 | 17.4 | 15.1 | 15.1, 14.4, 22.6 |
+| multi N = 3 | LongRonaldo | 3 | 18.0 | 16.0 | 16.0, 14.7, 23.4 |
+| **multi N = 3** | **tất cả** | **9** | **17.7** | **15.7** | |
+
+Percentage CPU của VM chỉ khoảng 5 % trong lúc chạy.
+
 ## Nhận xét
 
 1. **Người gửi chỉ tải lên một lần, với mọi N.** `uploaded` = 314 947 292 byte ở cả N = 1 và
    N = 3 (`ratio` 1.001; 0,12 % là phần mã hóa và khung). Gửi cho 3 người bằng croc 1-1 phải tải
    lên 3 lần (≈ 944 MB). Đây là mục tiêu chính của multi-send và đã đạt.
-2. **N = 1 nhanh ngang croc 1-1.** Cùng người nhận `Nguyen-Do`: multi 37.7 Mbit/s, croc 1-1
-   32.3–44.1 Mbit/s. Hub không làm chậm một luồng đơn.
-3. **Với N = 3, cả nhóm đi theo người chậm nhất.** Ba người nhận xong cách nhau chỉ 2–6 %, vì
-   hub giữ tối đa 8 MB hàng đợi cho mỗi người nhận rồi chặn người gửi. Lần 3 (22.6 Mbit/s) xấp xỉ
-   tốc độ của `jits-devops-computer` khi nhận một mình (20.3–25.7), tức người chậm nhất quyết
-   định tốc độ chung, đúng thiết kế.
-4. **Lần 1 và 2 của N = 3 (≈ 15 Mbit/s) chậm hơn người chậm nhất khi nhận một mình.** Khi đó
-   relay gửi ra tổng ≈ 43–45 Mbit/s (3 × 300 MiB), lần 3 ≈ 68 Mbit/s. Relay ra được ít nhất
-   277 Mbit/s (`iperf3 -R` của người gửi), nên băng thông VM có vẻ không phải chỗ nghẽn. Có thể
-   là đường mạng quốc tế tới từng nhà mạng lúc đó, hoặc CPU của B1s. Lần sau cần xem
-   **Percentage CPU** và **CPU Credits Remaining** của VM trong lúc chạy.
+2. **Mỗi người nhận, multi-send chậm hơn croc 1-1.** N = 1 trung bình 27.9 Mbit/s so với 40.6
+   (≈ 69 %); N = 3 còn 17.7 (≈ 44 %). Với `Nguyen-Do` hai bên ngang nhau (37.7 so với 38.2), với
+   `jits-devops-computer` multi chỉ bằng một nửa (23.0 so với 45.3). Mẫu còn nhỏ (1–3 lần mỗi ô).
+3. **Nguyên nhân có khả năng nhất: croc 1-1 chạy song song nhiều kết nối TCP, multi-send chỉ một.**
+   croc 1-1 mở một kết nối dữ liệu cho mỗi cổng relay trong banner (relay này có 5 cổng,
+   9009–9013; `activateRelayDataChannels` trong `src/croc/croc.go`, tối đa 8). Multi-send dùng
+   **một** kết nối TCP cho người gửi và một cho mỗi người nhận. Trên đường dài, có mất gói như
+   Azure Southeast Asia → nhà mạng Việt Nam, mỗi luồng TCP (CUBIC) bị giới hạn khá thấp, nên
+   nhiều luồng song song cộng lại nhanh hơn hẳn. CPU 5 % cho thấy relay không phải chỗ nghẽn.
+   **Cần kiểm chứng:** chạy croc 1-1 với `--no-multi` (chỉ một kết nối); nếu tốc độ tụt xuống
+   ngang multi N = 1 thì đúng là do số luồng.
+4. **N = 3 chậm hơn N = 1 vì cả nhóm đi theo người chậm nhất *tại từng thời điểm*.** Ba người nhận
+   xong cách nhau chỉ 2–6 %, vì hub giữ tối đa 8 MB hàng đợi cho mỗi người nhận rồi chặn người
+   gửi. Tốc độ mỗi luồng dao động, nên lúc nào cũng có một người đang chậm, và nhóm đi theo người
+   đó; kết quả thấp hơn tốc độ trung bình của từng người khi nhận một mình. Lần 3 (22.6) gần
+   bằng `jits-devops-computer` khi nhận một mình (23.0), lần 1 và 2 (≈ 15) thấp hơn.
 5. **Tốc độ dao động lớn giữa các lần** (cùng người nhận: 20.3 → 25.7, 14.4 → 22.6 Mbit/s), nên
    mỗi trường hợp cần chạy ít nhất 3 lần và so trung vị.
 6. **Đồng hồ hai phía khớp nhau:** người gửi và người nhận lệch nhau 0.2 s ở mọi lượt N = 1.
@@ -80,12 +107,3 @@ Mọi lượt: 3/3 `done`, không lỗi.
   `\r` không xóa được phần đã xuống dòng. Cần kiểm tra lại `truncateWidth` trong
   `src/cli/multi_ui.go` trên WSL.
 
-## Còn thiếu để so sánh công bằng
-
-- croc 1-1 với **từng** người nhận (chưa có số 1-1 của `jits-devops-computer` và `LongRonaldo`;
-  lần 1-1 số 3 chưa rõ người nhận).
-- Ghi lại lệnh người gửi croc 1-1 có `--no-local --transport relay` hay không; nếu không, croc có
-  thể đi đường khác relay.
-- Với N = 3: chạy **3 lượt croc 1-1 song song** (mỗi lượt một code) để so với multi `role=send`.
-- `iperf3` (lên/xuống) của từng người nhận.
-- Ảnh chụp **Network Out Total** và **Percentage CPU** của VM trong từng lượt.
