@@ -75,7 +75,7 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	var link *multisession.Link
 	var err error
 	for attempt := range noSenderAttempts {
-		link, err = multisession.Dial(ctx, opts.Relay, opts.RelayPass, opts.Code, multiwire.RoleReceiver, 0)
+		link, err = multisession.Dial(ctx, opts.Relay, opts.RelayPass, opts.Code, multiwire.RoleReceiver, 0, 0)
 		if err == nil || !multisession.IsNoSender(err) {
 			break // joined, or an error that waiting will not fix
 		}

@@ -188,7 +188,7 @@ func TestApproveInMemory(t *testing.T) {
 	sender := func() *multisession.Link {
 		c, s := multihub.Pipe()
 		go hub.Serve(room, s)
-		l, e := multisession.NewLink(ctx, c, multiwire.RoleSender, 1)
+		l, e := multisession.NewLink(ctx, c, multiwire.RoleSender, 1, 0)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -201,7 +201,7 @@ func TestApproveInMemory(t *testing.T) {
 		for {
 			c, s := multihub.Pipe()
 			go hub.Serve(room, s)
-			l, e := multisession.NewLink(ctx, c, multiwire.RoleReceiver, 0)
+			l, e := multisession.NewLink(ctx, c, multiwire.RoleReceiver, 0, 0)
 			if e == nil {
 				t.Cleanup(func() { l.Close() })
 				return l

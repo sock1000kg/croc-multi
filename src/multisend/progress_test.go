@@ -23,7 +23,7 @@ func memoryRoom(t *testing.T, ctx context.Context, maxReceivers int) func(multiw
 	return func(role multiwire.Role) (*multisession.Link, error) {
 		c, s := multihub.Pipe()
 		go hub.Serve("multi:test", s)
-		l, e := multisession.NewLink(ctx, c, role, maxReceivers)
+		l, e := multisession.NewLink(ctx, c, role, maxReceivers, 0)
 		if e != nil {
 			return nil, e
 		}

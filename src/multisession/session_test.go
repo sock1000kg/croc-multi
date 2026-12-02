@@ -19,7 +19,7 @@ func TestSessionAuthentication(t *testing.T) {
 		t.Helper()
 		c, s := multihub.Pipe()
 		go hub.Serve("multi:test", s)
-		l, e := multisession.NewLink(ctx, c, role, 3)
+		l, e := multisession.NewLink(ctx, c, role, 3, 0)
 		if e != nil {
 			t.Fatal(e)
 		}

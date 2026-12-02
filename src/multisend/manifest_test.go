@@ -150,7 +150,7 @@ func sendTree(t *testing.T, room string, paths []string, n int) []string {
 		t.Helper()
 		c, s := multihub.Pipe()
 		go hub.Serve(room, s)
-		l, e := multisession.NewLink(ctx, c, role, n)
+		l, e := multisession.NewLink(ctx, c, role, n, 0)
 		if e != nil {
 			t.Fatal(e)
 		}

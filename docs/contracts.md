@@ -40,7 +40,7 @@ type u8 | flags u8 | from u16 | to u16 | payload
 
 | `type` | Tên | Chiều | Payload |
 |---|---|---|---|
-| 1 | `JOIN` | client → hub | `version u8 \| role u8 (1=gửi, 2=nhận) \| maxReceivers u8` (`maxReceivers` chỉ có nghĩa với người gửi) |
+| 1 | `JOIN` | client → hub | Người nhận: `version u8 \| role u8 (2)`. Người gửi: `version u8 \| role u8 (1) \| maxReceivers u8 \| totalSize u64` (tổng byte các file; hub giữ chỗ đệm đĩa theo nó, D14). Độ dài khác thì `bad-frame`. Dựng và đọc bằng `JoinSenderPayload` / `JoinReceiverPayload` / `ParseJoin` (`src/multiwire/join.go`), không cắt byte tay |
 | 2 | `JOIN_ACK` | hub → client | `version u8 \| memberID u16 \| maxReceivers u8` (`maxReceivers` là giá trị hub **thực sự áp dụng** cho phòng: bằng giá trị người gửi xin trong `JOIN` nếu nó từ 1 tới `--multi-max-receivers`, ngược lại (0 hoặc lớn hơn) bằng `--multi-max-receivers`; người gửi từ chối `--receivers` lớn hơn) |
 | 3 | `MEMBER_JOINED` | hub → người gửi | `memberID u16 \| địa chỉ từ xa (chuỗi, độ dài u8)` |
 | 4 | `MEMBER_LEFT` | hub → người gửi | `memberID u16 \| lý do u8` (0=thoát, mất kết nối hoặc im lặng quá 60 giây, 1=bị loại chậm, 2=lỗi mạng: dự trữ, hub hiện không dùng vì không phân biệt được với 0) |
@@ -49,12 +49,15 @@ type u8 | flags u8 | from u16 | to u16 | payload
 | 7 | `PING` | hub ↔ client | Rỗng |
 | 8 | `ERROR` | hub → client | `mã u8 \| thông báo UTF-8` |
 | 9 | `KICK` | người gửi → hub | `memberID u16 \| lý do u8` (0=bị từ chối, 1=đã đủ người). Hub đóng kết nối đó ngay, nhả chỗ, không báo `MEMBER_LEFT` ngược lại cho người gửi. Người nhận gửi `KICK` thì hub trả `bad-frame` |
+| 10 | `START` | người gửi → hub | `memberID u16 \| fromRecord u64`. Hub phát đệm đĩa của phòng cho người đó từ bản ghi `fromRecord` (đếm từ 0 trên cả luồng `DATA`, tính bằng `RecordIndex`, mục 4). Người chưa được `START` không nhận `DATA`. `START` lần nữa thì phát lại từ điểm mới. `StartPayload` / `ParseStart` |
+| 11 | `STOP` | người gửi → hub | `memberID u16`. Ngừng gửi `DATA` cho người đó (chuyển sang croc 1-1); `DIRECT` vẫn đi. `StopPayload` / `ParseStop` |
+| 12 | `STATS` | hub → người gửi | Mỗi 2 giây khi phòng có người nhận: `ingest u64 \| count u8 \| count × {memberID u16 \| delivered u64}`, người theo thứ tự mã tăng dần. Bộ đếm byte thô từ lúc mở phòng; người gửi tự tính tốc độ. `EncodeStats` / `ParseStats` |
 
 ### 2.2 Mã lỗi (`ERROR`)
 
 | Mã | Tên | Ý nghĩa |
 |---|---|---|
-| 1 | `room-locked` | Phòng đã bắt đầu gửi dữ liệu nên không nhận thêm người |
+| 1 | `room-locked` | **Bỏ** (plan-v2 D1: không còn phòng chờ, người vào muộn được phát từ đệm đĩa). Hub ngừng gửi từ V1b; mã 1 để trống, không dùng lại |
 | 2 | `room-full` | Vượt số người nhận tối đa của phòng (`maxReceivers` trong `JOIN_ACK` của người gửi) |
 | 3 | `no-sender` | Chưa có người gửi trong phòng |
 | 4 | `kicked-slow` | Dự trữ. Hub hiện **không gửi** mã này: người nhận bị loại vì chậm chỉ thấy kết nối bị đóng (mục 2.3) |
@@ -173,14 +176,16 @@ Người gửi gửi `session`, **mã hóa bằng khóa cặp** (`crypt.Encrypt(
 
 | `t` | Chiều | Nội dung |
 |---|---|---|
-| `ready` | nhận → gửi | Đã kiểm tra thư mục đích, dung lượng, đường dẫn; sẵn sàng nhận |
-| `progress` | nhận → gửi | `{"files":n,"bytes":m}`, gửi tối đa 2 lần/giây (để N hiện tiến độ từng người) |
+| `ready` | nhận → gửi | Đã kiểm tra thư mục đích, dung lượng, đường dẫn; sẵn sàng nhận. Thêm `{"rid":"<32 hex>","resume":[{"idx":i,"ok":bool,"gap":g}]}`: mã người nhận cố định qua các lần chạy (D5) và phần đã có của từng file (`gap` là bội của `ChunkSize`, hoặc bằng kích thước nếu đã ghi đủ mà chưa kiểm băm). Sau khi 1-1 hỏng: thêm `"reason":"direct-failed"` (D22) |
+| `progress` | nhận → gửi | `{"bytes":m}`, gửi tối đa 2 lần/giây (để N hiện tiến độ từng người) |
+| `direct` | gửi → nhận | `{"secret":"<code croc 1-1>"}`: người gửi đã `STOP` người này và đã chạy croc 1-1; người nhận chạy `croc` với code đó (plan-v2 D20–D22) |
 | `done` | nhận → gửi | `{"ok":true,"bytes":m,"token":"<doneToken>"}` khi xong và băm khớp. Người gửi chỉ tính là xong khi `token` đúng (`multisession.CheckDoneToken`), nếu không thì coi người đó lỗi |
 | `fail` | nhận → gửi | `{"reason":"hash-mismatch" \| "disk-full" \| "write-error" \| "..."}` |
 | `reject` | gửi → nhận | `{"reason":"auth" \| "refused" \| "locked" \| "busy"}` |
 
-Người gửi bắt đầu truyền khi đủ `N` người đã `ready` hoặc khi người dùng nhấn Enter (chỉ với
-những người đã `ready`).
+Mọi thông điệp trong bảng dùng **một** kiểu Go: `multiwire.Control` (`src/multiwire/control.go`),
+với hằng tên `ControlReady`, ... Không có phòng chờ (plan-v2 D1): người gửi tải lên ngay, và gửi
+`START` cho từng người sau `ready` của người đó.
 
 ### 3.5 Chống làm phiền ở phía người gửi (`multisession`/`multisend`)
 
@@ -200,6 +205,11 @@ Mối đe dọa là code bị lộ. Không dùng IP để chặn; người gửi
 
 ## 4. Khối dữ liệu (nằm trong `DATA`)
 
+- **Đánh số bản ghi** (plan-v2): file `j` là `ceil(size_j / ChunkSize)` bản ghi chunk rồi 1 bản ghi
+  kết thúc file (file rỗng chỉ có bản ghi kết thúc); sau file cuối là 1 bản ghi kết thúc tất cả.
+  Mọi chunk trừ chunk cuối của file dài **đúng** `ChunkSize` (người gửi đọc bằng `io.ReadFull`).
+  `multiwire.RecordIndex(sizes, fileIdx, offset)` là chỗ **duy nhất** đổi vị trí file ra số bản
+  ghi; không ai tự đếm.
 - Mã hóa **một lần** bằng `dataKey` với **AES-256-GCM**: `crypt.NewAESGCM(dataKey)` rồi
   `crypt.EncryptAEADTo(dst, plaintext, aead)`. Gói trên dây là `nonce(12) | bản mã | thẻ(16)`,
   với nonce ngẫu nhiên do hàm này tự sinh.

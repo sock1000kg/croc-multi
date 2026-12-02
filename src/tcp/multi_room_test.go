@@ -32,7 +32,12 @@ func joinMulti(t *testing.T, address, room string, role byte) (*comm.Comm, []byt
 		t.Fatalf("relay handshake: %v", err)
 	}
 	t.Cleanup(c.Close)
-	join := []byte{1, 0, 0, 0, 0, 0, 1, role, 2} // header (6 bytes) + JOIN payload
+	// header (6 bytes) + JOIN payload: version | role, and for the sender
+	// maxReceivers u8 | totalSize u64 (multiwire/join.go).
+	join := []byte{1, 0, 0, 0, 0, 0, 1, role}
+	if role == 1 {
+		join = append(join, 2, 0, 0, 0, 0, 0, 0, 0, 0)
+	}
 	if err := c.Send(join); err != nil {
 		t.Fatal(err)
 	}

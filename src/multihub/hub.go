@@ -174,25 +174,31 @@ func (hub *Hub) Serve(roomName string, c Conn) error {
 	}
 
 	joinFrame, err := multiwire.Decode(raw)
-	// Every payload type needs at least 2 byte
-	if err != nil || joinFrame.Type != multiwire.TypeJoin || len(joinFrame.Payload) < 2 {
+	if err != nil || joinFrame.Type != multiwire.TypeJoin {
 		log.Debugf("multi room %s: join refused from %s: first frame is not a JOIN", shortRoom(roomName), c.RemoteAddr())
 		_ = c.Send(errorFrame(multiwire.ErrBadFrame, "expected JOIN frame"))
 		return errors.New("invalid initial frame")
 	}
-	if joinFrame.Payload[0] != multiwire.Version {
-		log.Debugf("multi room %s: join refused from %s: version %d", shortRoom(roomName), c.RemoteAddr(), joinFrame.Payload[0])
+	join, err := multiwire.ParseJoin(joinFrame.Payload)
+	if err != nil {
+		log.Debugf("multi room %s: join refused from %s: %v", shortRoom(roomName), c.RemoteAddr(), err)
+		_ = c.Send(errorFrame(multiwire.ErrBadFrame, "malformed JOIN"))
+		return err
+	}
+	if join.Version != multiwire.Version {
+		log.Debugf("multi room %s: join refused from %s: version %d", shortRoom(roomName), c.RemoteAddr(), join.Version)
 		_ = c.Send(errorFrame(multiwire.ErrBadVersion, "version not supported"))
 		return errors.New("invalid frame version")
 	}
 
-	role := multiwire.Role(joinFrame.Payload[1])
+	role := join.Role
 	switch role {
 	case multiwire.RoleSender:
-		// Check if sender's requested receiver count fits with hub's configs, and is a valid join frame
+		// The sender's receiver count, capped by the hub's own limit (0 = the limit).
+		// join.TotalSize sizes the room's disk buffer (V1b).
 		var maxReceivers uint8 = uint8(hub.cfg.MaxReceivers)
-		if len(joinFrame.Payload) >= 3 && joinFrame.Payload[2] > 0 && int(joinFrame.Payload[2]) < hub.cfg.MaxReceivers {
-			maxReceivers = joinFrame.Payload[2]
+		if join.MaxReceivers > 0 && int(join.MaxReceivers) < hub.cfg.MaxReceivers {
+			maxReceivers = join.MaxReceivers
 		}
 
 		return hub.serveSender(roomName, c, maxReceivers)

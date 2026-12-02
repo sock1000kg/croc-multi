@@ -51,7 +51,12 @@ func TestSenderHubTwoReceivers(t *testing.T) {
 		client, server := multihub.Pipe()
 		go hub.Serve("multi:test", server)
 		t.Cleanup(func() { client.Close() })
-		if err := client.Send([]byte{multiwire.TypeJoin, 0, 0, 0, 0, 0, multiwire.Version, role, 2}); err != nil {
+		join := multiwire.JoinReceiverPayload()
+		if multiwire.Role(role) == multiwire.RoleSender {
+			join = multiwire.JoinSenderPayload(2, 0)
+		}
+		f, _ := multiwire.Encode(multiwire.Frame{Type: multiwire.TypeJoin, Payload: join})
+		if err := client.Send(f); err != nil {
 			t.Fatal(err)
 		}
 		ack, err := client.Receive()

@@ -154,7 +154,13 @@ func (c *client) expectClosed() {
 	}
 }
 
-func joinPayload(role, maxReceivers uint8) []byte { return []byte{1, role, maxReceivers} }
+// joinPayload builds a JOIN the way real clients do (multiwire/join.go).
+func joinPayload(role, maxReceivers uint8) []byte {
+	if multiwire.Role(role) == multiwire.RoleSender {
+		return multiwire.JoinSenderPayload(maxReceivers, 0)
+	}
+	return multiwire.JoinReceiverPayload()
+}
 
 func joinSender(t *testing.T, h *multihub.Hub, room string, maxReceivers uint8) *client {
 	t.Helper()

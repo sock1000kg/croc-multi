@@ -52,19 +52,33 @@ V0 (T) ──┬─ D: V1a spool ─► V1b hub ──────────�
 |---|---|---|---|
 | V0 | T | — | `develop-v2` có mọi kiểu/hằng/hàm của mục 3.1, có test; `contracts.md` đã sửa; ba người kia đồng ý |
 | V1a | D | V0 | `multispool` có test (mục 3.2) |
-| V1b | D | V1a | Hub dùng spool, START/STOP/STATS, test hub (mục 3.3) |
-| V1c | N | V0 (thử bằng hub giả cho tới khi V1b ghép) | Bỏ phòng chờ, slot, START (mục 3.4) |
-| V1d | N | V1c, V1g | Chọn đường, gọi `multidirect.Send` |
+| V1b-1 | D | V1a | Hub phát từ spool, `START`/`STOP`, bỏ lockstep và khóa phòng (mục 3.3); ngày 3 |
+| V1b-2 | D | V1b-1 | `STATS`, cờ relay, tách file, deploy (mục 3.3) |
+| V1c | N | V0 (thử với hub thật trong bộ nhớ, hub cũ cũng được) | Bỏ phòng chờ, slot, START (mục 3.4) |
+| V1d | N | V1c, V1g (`chooseRoute` thử bảng ngay; số đo thật cần `STATS` của V1b-2) | Chọn đường, gọi `multidirect.Send` |
 | V1e | L | V0 | File dở kiểu croc, tệp trạng thái, `resumePoints` (mục 3.5) |
 | V1f | L | V1e, V1g | Nhận lệnh `direct`, gọi `multidirect.Receive` |
 | V1g | T | V0 | `multidirect` + bài thử rủi ro (mục 3.6) |
-| V1h | T | V1c | Giao diện người gửi mới (mục 3.7) |
+| V1h | T | V0 (ghép sau V1c) | Giao diện người gửi mới (mục 3.7) |
 | V2 | L dẫn, cả nhóm | tất cả V1 | `TestV2FullInMemory` và bài thử một máy ở mục 4 qua |
 | V3 | D dẫn, cả nhóm | V2 | Relay Azure dựng lại với spool trên `/mnt`; ma trận ở mục 4 qua; số đo vào `docs/bench.md` |
 
-**Không chờ nhau:** sau V0 ai cũng có đủ kiểu và chữ ký hàm. N và L thử với
-`multihub.Pipe()` + hub giả viết trong test của mình cho tới khi V1b ghép; T thử `multidirect` với
-`croc relay` chạy cục bộ, không cần hub.
+**Không chờ nhau:** sau V0 ai cũng có đủ kiểu và chữ ký hàm, và `go test ./...` vẫn xanh.
+
+- **Không ai viết hub giả riêng.** Mọi bài thử ghép dùng hub thật trong bộ nhớ:
+  `multihub.New(cfg)` + `multihub.Pipe()`, như `src/multirecv/hub_integration_test.go` và
+  `src/multisend/m1_integration_test.go` đang làm. Hai hub giả của hai người sẽ hiểu hợp đồng khác
+  nhau, và lỗi chỉ lộ ra ở V2.
+- **Trước khi V1b ghép, hub cũ vẫn chạy được với code mới**, vì nó bỏ qua khung lạ: `START`/`STOP`
+  bị bỏ qua, mọi người nhận nhận `DATA` từ bản ghi 0 (lockstep như cũ), không có `STATS`. Người nhận
+  nối lại vẫn đúng (khối đã có thì so sánh, mục 3.5); chỉ người vào muộn là chưa được (hub cũ khóa
+  phòng). Vậy N và L ghép được với nhau **trước** V1b, và D đổi hub bên dưới mà không ai phải sửa.
+- D làm V1b thành **hai PR**: V1b-1 (spool + `START`/`STOP` + bỏ lockstep và khóa phòng; ngày 3) rồi
+  V1b-2 (`STATS`, cờ relay, tách file, deploy). Sau V1b-1 người vào muộn và nối lại từ `k > 0` thử
+  được trên hub thật.
+- T thử `multidirect` với `croc relay` chạy cục bộ, không cần hub.
+- **Điểm ghép giữa chừng (cuối ngày 5, L dẫn, 30 phút):** `develop-v2` có V0 + V1b-1 + V1c + V1e;
+  chạy bài 1, 2, 7 của mục 4 trên một máy. Hỏng thì sửa ngay, không đợi V2.
 
 ## 3. Quyết định cài đặt (đọc kỹ phần của mình và phần mình gọi tới)
 
@@ -126,8 +140,20 @@ type FileResume struct {
 
 Thêm hằng tên loại (`ControlReady = "ready"`, ...) để không gõ chuỗi tay.
 
-**Kiểm chứng V0:** `go build ./...` và `go test ./src/multiwire/...` qua; một test in ra các khung
-mới dạng hex rồi đọc lại đúng; N, D, L xác nhận trong PR là chữ ký đủ cho việc của họ.
+**Phạm vi V0 để `develop-v2` luôn xanh** (thay đổi chạm cả hai đầu của dây đi trong **một** PR):
+
+- `JOIN` mới được đổi ở cả hai đầu trong V0: `multisession.NewLink` / `Dial` thêm tham số
+  `total int64` (người nhận truyền `0, 0`; `multisend` truyền `session.TotalSize`), hub đọc bằng
+  `ParseJoin`. Hub chưa dùng `TotalSize` (V1b-1 dùng). Mọi test dựng `JOIN` tay được sửa theo.
+- `ErrRoomLocked` **còn** trong code tới V1b-1 (hub cũ còn gửi nó); V1b-1 xóa cả hằng lẫn chỗ dùng.
+- `multiwire.Control` có trong V0, nhưng N và L tự đổi sang nó và xóa bản `controlMessage` riêng
+  trong PR đầu tiên của mình (V1c, V1e). Hai bên đổi lúc nào cũng được, vì JSON giống nhau, trừ
+  `progress` bỏ trường `files` không ai đọc.
+
+**Kiểm chứng V0:** `go fix ./... && go vet ./... && go test ./...` qua; test bảng cho mọi khung
+mới (có một test so byte hex cố định của `STATS`), `ParseJoin` từ chối `JOIN` 3 byte kiểu cũ,
+`RecordIndex` có file rỗng và bản ghi kết thúc; N, D, L xác nhận trong PR là chữ ký đủ cho việc
+của họ.
 
 ### 3.2 `src/multispool` (D, V1a)
 
@@ -334,6 +360,13 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
      giữ, nên lần sau nối tiếp);
   3. vẫn hỏng thì người nhận gửi lại `ready{resume}` kèm `Reason: "direct-failed"`; người gửi hủy con
      của slot đó, đặt slot về `RouteHub` (không thử 1-1 lại) và `START(k)` từ điểm nối lại mới.
+- Kiểm chứng (T):
+  - test bảng cho `command`: thứ tự cờ (cờ toàn cục trước lệnh con), không có bí mật trên dòng
+    lệnh, `CROC_CONFIG_DIR` trỏ vào thư mục rỗng, bỏ `--exclude-file` khi danh sách rỗng;
+  - test có `croc relay` cục bộ (bỏ qua khi `-short`): gửi một thư mục có symlink và FIFO với
+    `Exclusions` từ `buildManifest`, so cây nhận được; kill người nhận ở giữa rồi chạy lại, chỉ phần
+    thiếu được gửi; hủy `ctx` của người nhận khi người gửi đã chết, `Receive` trả về trong 5 giây;
+  - người khác (N, L) chỉ gọi `Send`/`Receive`, không tự dựng `exec.Cmd`.
 - Đã thử (02/12, xem `plan-v2.md`, "Spike results"): nối tiếp file dở qua CLI con; hai lượt 1-1
   cùng lúc; `--exclude-file` loại đúng các mục bị bỏ qua, kể cả FIFO (không bị mở); con thoát
   0,01 s sau `os.Interrupt`. **Còn phải thử:** Windows, nhiều hơn 2 lượt 1-1 cùng lúc, đường đi
@@ -350,6 +383,10 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
 - Dòng `bench:`: `role=send-peer` thêm `route=hub|1-1`; `seconds` tính từ START của người đó (D13).
 - `src/cli/multi.go` (phần gửi, N): bỏ `--timeout`, thêm `--route` (mặc định `auto`, kiểm tra giá
   trị ngay khi đọc cờ).
+- Kiểm chứng (T): `src/cli/multi_ui_test.go` viết lại bằng chuỗi `PeerProgress` giả (không cần
+  mạng): người vào giữa lúc tải lên có đồng hồ riêng; cột `hub`/`1-1`; `pause` thì không vẽ, `resume`
+  vẽ lại; Ctrl+C in đúng `k/N` và tên người chưa xong; dòng `bench:` có `route=`. UI chỉ đọc
+  `PeerProgress`, nên T làm song song với N ngay khi V0 xong, không chờ V1c.
 
 ### 3.8 Quy tắc code chung
 

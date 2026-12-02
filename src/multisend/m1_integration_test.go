@@ -41,7 +41,7 @@ func TestFullM1InMemory(t *testing.T) {
 		t.Helper()
 		c, s := multihub.Pipe()
 		go hub.Serve("multi:test", s)
-		l, e := multisession.NewLink(ctx, c, role, 2)
+		l, e := multisession.NewLink(ctx, c, role, 2, 0)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -101,7 +101,7 @@ func TestLobbyTimeout(t *testing.T) {
 	hub := multihub.New(multihub.Config{})
 	c, s := multihub.Pipe()
 	go hub.Serve("multi:lobby-timeout", s)
-	sender, e := multisession.NewLink(ctx, c, multiwire.RoleSender, 1)
+	sender, e := multisession.NewLink(ctx, c, multiwire.RoleSender, 1, 0)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -142,7 +142,7 @@ func TestTimeoutDoesNotCutTransfer(t *testing.T) {
 		t.Helper()
 		c, s := multihub.Pipe()
 		go hub.Serve("multi:timeout-transfer", s)
-		l, e := multisession.NewLink(ctx, c, role, 1)
+		l, e := multisession.NewLink(ctx, c, role, 1, 0)
 		if e != nil {
 			t.Fatal(e)
 		}

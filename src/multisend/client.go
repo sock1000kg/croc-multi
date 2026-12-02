@@ -87,7 +87,7 @@ func Send(ctx context.Context, opts SendOptions) error {
 	// StreamFiles, whose fileIdx must be each file's Idx in the manifest.
 	opts.Files = sources
 
-	link, err := multisession.Dial(ctx, opts.Relay, opts.RelayPass, code, multiwire.RoleSender, opts.Receivers)
+	link, err := multisession.Dial(ctx, opts.Relay, opts.RelayPass, code, multiwire.RoleSender, opts.Receivers, session.TotalSize)
 	if err != nil {
 		return err
 	}
