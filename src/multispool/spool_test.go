@@ -263,3 +263,14 @@ func TestSharedDirIsNotSwept(t *testing.T) {
 		t.Fatalf("shared dir was swept: %v", err)
 	}
 }
+
+func TestMissingDirIsNotReportedAsFull(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "spool")
+	m := newTestManager(t, Config{Dir: dir})
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Open("room", 0); err == nil || errors.Is(err, ErrSpoolFull) {
+		t.Fatalf("err = %v, want a non-full error", err)
+	}
+}

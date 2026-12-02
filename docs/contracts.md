@@ -106,9 +106,13 @@ type u8 | flags u8 | from u16 | to u16 | payload
     thể tự gửi `PING` bất cứ lúc nào để giữ kết nối.
 - Người gửi thoát: hub gửi `ERROR sender-gone` cho mọi người nhận rồi đóng phòng.
 - Giới hạn cấu hình được trên `croc relay`: `--multi-max-receivers` (mặc định **16**),
-  `--multi-stall-timeout` (30s); khung ≤ 64 KB. `--multi-queue-mb` không còn tác dụng (bỏ ở
-  V1b-2, cùng lúc thêm các cờ đệm đĩa). Chưa có cờ thì file đệm nằm ở
-  `os.TempDir()/croc-multi`, giới hạn 5 GiB tổng và chừa 512 MiB trống.
+  `--multi-stall-timeout` (30s); khung ≤ 64 KB. Đệm đĩa:
+  - `--multi-spool-dir`: thư mục riêng của relay này, **dọn sạch file `*.spool` khi khởi động**.
+    Không đặt thì dùng `os.TempDir()/croc-multi`, có thể chung với relay khác nên không dọn;
+  - `--multi-spool-max-gb` (5): tổng dung lượng mọi phòng; `--multi-room-max-gb` (0 = bằng
+    tổng): phòng lớn nhất; `--multi-spool-min-free-mb` (512; 0 = không chừa): luôn chừa trống.
+  - Thư mục đệm biến mất hay không đọc được thì người gửi nhận `relay buffer unavailable`
+    (chi tiết chỉ ghi vào log relay).
 - **Hub không phạt theo IP.** Nhiều người có thể chung một IP (NAT của trường, quán cà phê),
   và tên phòng là băm của code nên ai tới được phòng đều đã biết code; hub không có cách đúng
   để phân biệt người lạ với bạn bè. Chống làm phiền là việc của người gửi (mục 3.5).
@@ -298,12 +302,15 @@ func DecodeRecord(b []byte) (kind uint8, chunk *ChunkRecord, fileEnd *FileEndRec
 // Conn là bí danh của multiwire.Conn (cùng một kiểu, không phải bản sao).
 type Conn = multiwire.Conn
 
-// Trường bằng 0 thì New dùng mặc định (DefaultMaxReceivers, DefaultQueueBytes,
-// DefaultStallTimeout).
+// Trường bằng 0 thì New dùng mặc định (DefaultMaxReceivers, DefaultStallTimeout,
+// DefaultStatsInterval, ...).
 type Config struct {
-    MaxReceivers int           // mặc định 16, tối đa 255, đặt bằng --multi-max-receivers
-    QueueBytes   int           // mặc định 8 MB mỗi người nhận
-    StallTimeout time.Duration // mặc định 30s
+    MaxReceivers  int               // mặc định 16, tối đa 255, đặt bằng --multi-max-receivers
+    StallTimeout  time.Duration     // mặc định 30s, --multi-stall-timeout
+    PingInterval  time.Duration     // mặc định 15s
+    IdleTimeout   time.Duration     // mặc định 60s
+    StatsInterval time.Duration     // mặc định 2s
+    Spool         multispool.Config // Dir rỗng = DefaultSpoolDir() (dùng chung, không dọn khi khởi động)
 }
 
 type Hub struct { /* ... */ }

@@ -8,12 +8,17 @@ Type=simple
 User=croc-relay
 Group=croc-relay
 Environment=CROC_PASS={{ relay_password }}
-ExecStart=/usr/local/bin/croc relay --ports {{ relay_ports }} {{ relay_extra_args }}
+# Multi-send disk buffers. On Azure /mnt is the VM's temporary disk, wiped
+# whenever the VM stops, so the folder is created on every start ("+" runs
+# this one command as root, outside the sandbox below).
+ExecStartPre=+/usr/bin/install -d -o croc-relay -g croc-relay -m 0700 {{ relay_spool_dir | default('/mnt/croc-spool') }}
+ExecStart=/usr/local/bin/croc relay --ports {{ relay_ports }} --multi-spool-dir {{ relay_spool_dir | default('/mnt/croc-spool') }} --multi-spool-max-gb {{ relay_spool_max_gb | default(3) }} {{ relay_extra_args }}
 Restart=always
 RestartSec=2
 LimitNOFILE=65536
 NoNewPrivileges=true
 ProtectSystem=strict
+ReadWritePaths={{ (relay_spool_dir | default('/mnt/croc-spool')) | dirname }}
 ProtectHome=true
 PrivateTmp=true
 

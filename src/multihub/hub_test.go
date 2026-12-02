@@ -71,7 +71,13 @@ func decode(b []byte) frame {
 // defaultConfig keeps each test's spool files in its own temp dir, so a
 // test can check that they are deleted.
 func defaultConfig(t *testing.T) multihub.Config {
-	return multihub.Config{MaxReceivers: 16, StallTimeout: 30 * time.Second, Spool: multispool.Config{Dir: t.TempDir(), MinFreeBytes: -1}}
+	return multihub.Config{
+		MaxReceivers: 16, StallTimeout: 30 * time.Second,
+		// STATS would interleave with the frames the tests expect; only the
+		// STATS test turns it on.
+		StatsInterval: time.Hour,
+		Spool:         multispool.Config{Dir: t.TempDir(), MinFreeBytes: -1},
+	}
 }
 
 // client is one well-behaved participant: its frames are read in the
@@ -362,6 +368,46 @@ func TestStopThenStartAgain(t *testing.T) {
 	for _, want := range []byte{1, 2} {
 		if f := r.expect(tData); !bytes.Equal(f.payload, []byte{want}) {
 			t.Fatalf("after re-START got %x, want %x", f.payload, want)
+		}
+	}
+}
+
+func TestSenderGetsStatsOnlyWithReceivers(t *testing.T) {
+	cfg := defaultConfig(t)
+	cfg.StatsInterval = 30 * time.Millisecond
+	h := multihub.New(cfg)
+	room := roomName(t)
+	sender := joinSender(t, h, room, 2)
+	data := encode(frame{typ: tData, from: senderID, payload: []byte("12345")}) // as stored and delivered
+	sender.send(frame{typ: tData, payload: []byte("12345")})
+	sender.expectNothing() // no receivers: no STATS
+
+	r, id := joinReceiver(t, h, room)
+	sender.expect(tMemberJoined)
+	idle, idleID := joinReceiver(t, h, room)
+	sender.expect(tMemberJoined)
+	_ = idle
+	sender.start(id, 0)
+	r.expect(tData)
+
+	// Counters only grow, so wait for a report that includes the delivery.
+	deadline := time.After(wait)
+	for {
+		f := sender.expect(multiwire.TypeStats)
+		stats, err := multiwire.ParseStats(f.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.Ingest != uint64(len(data)) || stats.Delivered[idleID] != 0 {
+			t.Fatalf("STATS %+v, want ingest %d and nothing for the unstarted receiver", stats, len(data))
+		}
+		if stats.Delivered[id] == uint64(len(data)) {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("delivered never reached %d: %+v", len(data), stats)
+		default:
 		}
 	}
 }

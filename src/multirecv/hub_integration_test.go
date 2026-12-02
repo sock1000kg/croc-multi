@@ -2,8 +2,8 @@ package multirecv_test
 
 import (
 	"bytes"
-	"encoding/binary"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +14,7 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisend"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
@@ -46,7 +47,7 @@ func (s hubStream) SendControl(ctx context.Context, b []byte) error {
 
 // Exercises the real sender and hub. Authentication awaits multisession.
 func TestSenderHubTwoReceivers(t *testing.T) {
-	hub := multihub.New(multihub.Config{MaxReceivers: 2, QueueBytes: 8 << 20, StallTimeout: time.Second})
+	hub := multihub.New(multihub.Config{MaxReceivers: 2, StallTimeout: time.Second, Spool: multispool.Config{Dir: t.TempDir()}})
 	connect := func(role byte) multihub.Conn {
 		t.Helper()
 		client, server := multihub.Pipe()

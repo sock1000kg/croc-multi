@@ -154,8 +154,8 @@ func (m *Manager) reserve(size int64) error {
 	// The disk must also hold what open spools reserved but have not written
 	// yet, or two big rooms could both pass this check and fill the disk.
 	usage := diskusage.NewDiskUsage(m.cfg.Dir)
-	if usage == nil {
-		return ErrSpoolFull
+	if usage == nil { // the directory is gone or unreadable: not the same as full
+		return fmt.Errorf("multispool: cannot read free space of %s", m.cfg.Dir)
 	}
 	pending := m.reserved - m.written
 	if int64(usage.Available()) < size+pending+m.cfg.MinFreeBytes {

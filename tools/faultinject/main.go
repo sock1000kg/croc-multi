@@ -80,7 +80,7 @@ func run(args []string) int {
 	fs.IntVar(&o.receivers, "receivers", 2, "number of well-behaved receivers")
 	fs.IntVar(&o.faulty, "faulty", 1, "number of misbehaving receivers")
 	fs.StringVar(&o.mode, "mode", modeStall, "how faulty receivers misbehave: stall, slow or silent")
-	fs.IntVar(&o.sizeMB, "size", 32, "MB of data the sender pushes; keep it well above the relay's --multi-queue-mb")
+	fs.IntVar(&o.sizeMB, "size", 32, "MB of data the sender pushes")
 	fs.IntVar(&o.slowRate, "slow-rate", 1024, "read speed in bytes/s for --mode slow")
 	fs.DurationVar(&o.timeout, "timeout", 3*time.Minute, "give up after this long")
 	fs.Usage = func() {

@@ -15,6 +15,7 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisession"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
@@ -36,7 +37,7 @@ func (s receiverStream) SendControl(ctx context.Context, b []byte) error {
 func TestFullM1InMemory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	hub := multihub.New(multihub.Config{MaxReceivers: 2, QueueBytes: 8 << 20, StallTimeout: time.Second})
+	hub := multihub.New(multihub.Config{MaxReceivers: 2, StallTimeout: time.Second, Spool: multispool.Config{Dir: t.TempDir()}})
 	connect := func(role multiwire.Role) *multisession.Link {
 		t.Helper()
 		c, s := multihub.Pipe()
@@ -98,7 +99,7 @@ func TestFullM1InMemory(t *testing.T) {
 func TestLobbyTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	hub := multihub.New(multihub.Config{})
+	hub := multihub.New(multihub.Config{Spool: multispool.Config{Dir: t.TempDir()}})
 	c, s := multihub.Pipe()
 	go hub.Serve("multi:lobby-timeout", s)
 	sender, e := multisession.NewLink(ctx, c, multiwire.RoleSender, 1, 0)
@@ -137,7 +138,7 @@ func (s slowStream) ReceiveData(ctx context.Context) ([]byte, error) {
 func TestTimeoutDoesNotCutTransfer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	hub := multihub.New(multihub.Config{MaxReceivers: 1})
+	hub := multihub.New(multihub.Config{MaxReceivers: 1, Spool: multispool.Config{Dir: t.TempDir()}})
 	connect := func(role multiwire.Role) *multisession.Link {
 		t.Helper()
 		c, s := multihub.Pipe()

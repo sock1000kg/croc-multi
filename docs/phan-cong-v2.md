@@ -207,10 +207,12 @@ func (s *Spool) Close() error                             // đánh thức mọi
   đo $x$ trước khi ai vào).
 - `serveSender` thoát → `spool.Close()` **trước** khi báo `sender-gone`, để không ai đọc tiếp.
 - Cờ relay: bỏ `--multi-queue-mb`; thêm `--multi-spool-dir`, `--multi-spool-max-gb`,
-  `--multi-room-max-gb`, `--multi-spool-min-free-mb`; đổi `Usage` của `--multi-stall-timeout`.
-  `tcp.Server` nhận `*multispool.Manager` qua option có sẵn ở `src/tcp/options.go:162`.
-- Deploy: `relay_extra_args` thêm `--multi-spool-dir /mnt/croc-spool`; playbook tạo thư mục đó
-  (chủ `croc-relay`) mỗi lần khởi động, vì `/mnt` bị xóa khi VM dừng.
+  `--multi-room-max-gb` (số nguyên GiB: `internal/cli` không có cờ số thực),
+  `--multi-spool-min-free-mb`; đổi `Usage` của `--multi-stall-timeout`. Hub nhận
+  `multispool.Config` trong `multihub.Config.Spool`, qua `tcp.WithMultiHub` có sẵn.
+- Deploy: biến `relay_spool_dir` (mặc định `/mnt/croc-spool`) và `relay_spool_max_gb` (3) trong
+  unit systemd. `ExecStartPre=+install -d ...` tạo thư mục mỗi lần khởi động (vì `/mnt` bị xóa
+  khi VM dừng), `ReadWritePaths` cho phép ghi dù `ProtectSystem=strict`.
 - `tools/faultinject`: chế độ `stall` vẫn dùng được, giờ chỉ người đó bị loại.
 - Kiểm chứng: người nhận không đọc không làm chậm người khác; `START(k)` phát từ bản ghi k;
   `STOP` rồi `START(k2)`; người vào sau khi có DATA vẫn vào được; người gửi thoát thì file spool biến

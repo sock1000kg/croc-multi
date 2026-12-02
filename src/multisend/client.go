@@ -138,6 +138,11 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 				eventErr <- e
 				return
 			}
+			// Nothing reads STATS yet (route choice, V1d). Drop them here, or
+			// they would fill events during a long upload and stall the link.
+			if f.Type == multiwire.TypeStats {
+				continue
+			}
 			select {
 			case events <- f:
 			case <-ctx.Done():
