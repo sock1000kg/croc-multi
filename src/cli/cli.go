@@ -1238,6 +1238,9 @@ func relay(c *cli.Context) (err error) {
 			MinFreeBytes: cmp.Or(int64(spoolMinFreeMB)<<20, -1),
 		},
 	})
+	if err := multiHub.PrepareSpool(); err != nil {
+		return fmt.Errorf("--multi-spool-dir: %w", err)
+	}
 	debugString := "info"
 	if c.Bool("debug") {
 		debugString = "debug"

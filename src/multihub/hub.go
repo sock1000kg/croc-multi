@@ -126,6 +126,14 @@ type Hub struct {
 // DefaultSpoolDir is where rooms buffer DATA when Config.Spool.Dir is empty.
 func DefaultSpoolDir() string { return filepath.Join(os.TempDir(), "croc-multi") }
 
+// PrepareSpool sets up the disk buffer now instead of at the first room: a
+// relay calls it at startup, so a bad --multi-spool-dir stops the relay
+// right away and a crash's leftovers are swept before anyone joins.
+func (hub *Hub) PrepareSpool() error {
+	_, err := hub.spoolManager()
+	return err
+}
+
 // spoolManager creates the spool manager on first use, so New keeps its
 // error-free signature; a failure refuses every sender with a clear error.
 func (hub *Hub) spoolManager() (*multispool.Manager, error) {
