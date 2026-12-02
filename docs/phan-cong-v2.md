@@ -172,10 +172,15 @@ func (s *Spool) Close() error                             // đánh thức mọi
 
 - Lưu **nguyên khung DATA đã mã hóa** (cả 6 byte đầu khung) để bộ ghi của hub gửi thẳng, không
   encode lại.
-- Tên file là băm của tên phòng (`<sha256(room)[:16]>.spool`), không bao giờ là tên phòng.
+- Tên file: `<hex(sha256(room)[:8])>-<8 ký tự hex ngẫu nhiên>.spool`, không bao giờ là tên phòng.
+  Phần ngẫu nhiên để hai spool của cùng một phòng (cái cũ đang đóng, cái mới đang mở) không đụng nhau.
 - Giữ chỗ theo `total × 1.01 + 1 MiB`: phần dư là nonce/tag/đầu khung (~0,12 %).
-- Ghi dồn bằng `bufio.Writer` cỡ 1 MiB và flush trước khi báo cho Reader; Reader đọc bằng
+- Ghi thẳng bằng `WriteAt`, **không** dùng `bufio`: bộ đệm sẽ giữ bản ghi lại khi người gửi chậm,
+  người nhận phải chờ đầy 1 MiB. Bản ghi đọc được ngay khi `Append` trả về. Reader đọc bằng
   `ReadAt` trên file riêng mở chế độ chỉ đọc (an toàn khi đọc song song).
+- Giữ chỗ trên đĩa tính cả phần các spool đang mở đã giữ mà chưa ghi, để hai phòng lớn không cùng
+  qua được bước kiểm tra rồi làm đầy đĩa.
+- `Append` quá phần đã giữ chỗ trả `ErrRoomTooLarge` (người gửi nói sai `totalSize`).
 - Báo có dữ liệu mới: một `chan struct{}` bị đóng rồi thay mới mỗi lần `Append`, dưới `RWMutex`.
   Không dùng `sync.Cond` (không chờ được cùng `ctx`).
 - Dung lượng trống: `diskusage.NewDiskUsage(dir).Available()`, kiểm tra trong `Open`.
