@@ -2016,7 +2016,11 @@ func freeConsecutiveTestPorts(t *testing.T, count int) []string {
 func freeConsecutiveTestPortsForHost(t *testing.T, host string, count int) []string {
 	t.Helper()
 	for range 100 {
-		base := 20000 + rand.Intn(20000)
+		// Stay below 32768, where Linux starts handing out ports for
+		// outgoing connections: there, another test's connection can take
+		// the port between this check and the relay binding it, and the
+		// relay then quietly moves to the next port while the test waits.
+		base := 20000 + rand.Intn(12000)
 		listeners := make([]net.Listener, 0, count)
 		ports := make([]string, 0, count)
 		ok := true
