@@ -180,11 +180,11 @@ người gửi; người gửi thoát thì phòng đóng và dữ liệu trên �
 | Thay đổi | Làm gì | Bỏ được số hạng nào |
 |---|---|---|
 | Đệm đĩa trên relay | Hub ghi bản mã lên đĩa; mỗi người nhận đọc theo tốc độ của mình | $\min_i z_i$ thành $z_i$ (hết đi theo người chậm nhất) |
-| Chuyển sang croc 1-1 | Hub báo tốc độ đo được; nếu hub cho người $i$ chậm hơn rõ so với $\dfrac{x}{n}$, người gửi chuyển người đó sang croc 1-1 (LAN → đi thẳng → relay) | $\dfrac{n s}{y}$, cho người nhận đi thẳng được |
+| Chuyển sang croc 1-1 | Hub báo tốc độ đo được; người gửi chuyển **từng người một** sang croc 1-1 (LAN → đi thẳng → relay) khi hub cho người đó chậm hơn rõ so với phần $x$ người đó sẽ được, rồi kiểm tra lại (mục 8.6) | $\dfrac{n s}{y}$ thành khoảng $\dfrac{n s}{x + y}$, cho người nhận đi thẳng được |
 | Nối lại | Chạy lại `croc --multi CODE` vào cùng thư mục: tiếp tục từ file dở, bất kể lần trước đi đường nào | Không đổi công thức; người rớt mạng không phải tải lại từ đầu |
 
-Chọn đường chỉ một lần cho mỗi người nhận, sau khoảng 10 s đo thử, và có thể ép bằng
-`--route hub|direct`.
+Mỗi người nhận được chuyển sang croc 1-1 tối đa một lần, và được đưa về hub nếu croc 1-1 không
+nhanh hơn (mục 8.6). Có thể ép bằng `--route hub|direct`.
 
 ### 8.1 Công thức mới
 
@@ -197,18 +197,21 @@ $$t_i \approx \min\big(t_i^{\text{hub}},\ t_i^{\text{1-1}}\big)$$
 | Hub có đệm đĩa | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ |
 | croc 1-1 đi thẳng / LAN (khi mọi người đều chuyển) | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ |
 | croc 1-1 không đi thẳng được (vẫn qua relay) | $\max\left(\dfrac{n s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ ≥ hub, nên quy tắc không chọn |
+| Chia người nhận giữa hai đường (mục 8.6) | khoảng $\max\left(\dfrac{n s}{x + y}, \dfrac{s}{z}\right)$: dùng hết cả $x$ lẫn $y$ |
 
 ### 8.2 So lại theo từng trường hợp
 
 Cột "đi thẳng được" giả định người nhận nối thẳng được với người gửi; nếu không, cách mới bằng hub.
+Cột "Cách mới" là khi người nhận được chia giữa hai đường (mục 8.6); con số gần đúng, vì lúc hub còn
+đang nhận file thì tốc độ thấp hơn một chút.
 
 | Trường hợp | croc 1-1 lần lượt (người cuối) | croc 1-1 song song đi thẳng | multi-send hiện tại | Cách mới |
 |---|---|---|---|---|
 | A: $x$ nhỏ nhất | $\dfrac{n s}{x}$ | $\dfrac{n s}{x}$ | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}\right)$ | như hiện tại (hub thắng, không chuyển) |
-| B: $y$ nhỏ nhất | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ nếu đi thẳng được |
+| B: $y$ nhỏ nhất | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x + y}, \dfrac{s}{z}\right)$ nếu đi thẳng được |
 | C1: $z$, ít người | $\dfrac{n s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ |
 | C2: $z$, nhiều người, $x < y$ | $\dfrac{n s}{z}$ | $\dfrac{n s}{x}$ | $\max\left(\dfrac{s}{z}, \dfrac{n s}{y}\right)$ | như hiện tại |
-| C2: $z$, nhiều người, $y \le x$ | $\dfrac{n s}{z}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ nếu đi thẳng được |
+| C2: $z$, nhiều người, $y \le x$ | $\dfrac{n s}{z}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x + y}, \dfrac{s}{z}\right)$ nếu đi thẳng được |
 
 Lượt đo của nhóm (mục 6: $n = 3$, $s = 2\,517$ Mbit, $x = 283$, $y = 60$, $z = 40$) là dòng cuối:
 
@@ -216,7 +219,7 @@ Lượt đo của nhóm (mục 6: $n = 3$, $s = 2\,517$ Mbit, $x = 283$, $y = 60
 |---|---|
 | croc 1-1 lần lượt | 189 s |
 | multi-send hiện tại | 126 s |
-| Cách mới, nếu người nhận đi thẳng được | $\max(27, 63)$ = **63 s** |
+| Cách mới, nếu người nhận đi thẳng được | $\max(22, 63)$ = **63 s** (giới hạn là $z$, chia đường không giúp thêm) |
 | Cách mới, nếu không đi thẳng được | 126 s (vẫn ở hub) |
 
 ### 8.3 Người nhận khác nhau
@@ -257,3 +260,87 @@ một danh sách duyệt và một báo cáo cuối ai đã nhận đủ.
 - Người gửi phải online tới người cuối (như croc song song).
 - Người nhận đi đường croc 1-1 thấy IP của người gửi; đường hub thì không.
 - Thêm độ phức tạp: hai đường dữ liệu, quy tắc chọn đường, tệp trạng thái để nối lại.
+
+### 8.6 Chuyển bao nhiêu người: dùng hết cả $x$ và $y$
+
+Nếu xét từng người riêng (chuyển khi $\text{tốc độ hub} \times 1.5 < \dfrac{x}{n}$), thì khi $n$
+người vào cùng lúc và $y$ nhỏ hơn $x$ rõ, ai cũng thấy hub cho mình $\dfrac{y}{n}$ nên **tất cả**
+đều chuyển: hub trống, $y$ bỏ phí, mỗi người còn $\dfrac{x}{n}$. Mục tiêu đúng là chia người nhận
+giữa hai đường để dùng hết cả đường lên của người gửi ($x$) lẫn đường ra của relay ($y$).
+
+**Mô hình.** $m$ người đi croc 1-1 (đi thẳng hoặc LAN, không qua relay), $n - m$ người ở hub. Trên
+đường lên của người gửi, hub là **một luồng** (tải lên một bản cho mọi người ở hub), mỗi người 1-1
+là một luồng nữa; các luồng chia đều $x$.
+
+| Giai đoạn | Người ở hub | Người đi 1-1 |
+|---|---|---|
+| Hub còn đang nhận file ($m + 1$ luồng chia $x$) | $\min\left(\dfrac{y}{n-m}, \dfrac{x}{m+1}, z\right)$ | $\min\left(\dfrac{x}{m+1}, z\right)$ |
+| Hub đã có đủ file ($m$ luồng chia $x$) | $\min\left(\dfrac{y}{n-m}, z\right)$ | $\min\left(\dfrac{x}{m}, z\right)$ |
+
+Người ở hub không nhận nhanh hơn tốc độ hub nhận vào ($\dfrac{x}{m+1}$), vì hub chỉ gửi được phần
+đã có trên đĩa. Đây là lúc chuyển thêm người bắt đầu làm chậm người ở hub.
+
+**Điểm cân bằng** (bỏ qua $z$): chuyển tới khi hai đường cho tốc độ bằng nhau.
+
+| Giai đoạn | Điều kiện | Số người nên chuyển $m^*$ | Tốc độ mỗi người | Cả nhóm nhận |
+|---|---|---|---|---|
+| Hub còn đang nhận | $\dfrac{y}{n-m} = \dfrac{x}{m+1}$ | $\dfrac{n x - y}{x + y}$ | $\dfrac{x + y}{n + 1}$ | $\dfrac{n}{n + 1}(x + y)$ |
+| Hub đã đủ file | $\dfrac{y}{n-m} = \dfrac{x}{m}$ | $\dfrac{n x}{x + y}$ | $\dfrac{x + y}{n}$ | $x + y$ |
+
+Ở điểm cân bằng cả hai đường đều đầy: cả nhóm nhận gần $x + y$, hơn cả "tất cả ở hub" ($y$) lẫn
+"tất cả chuyển" ($x$). Khi $n x \le y$ thì $m^* \le 0$: relay đủ mạnh, không ai nên chuyển (trường
+hợp A).
+
+Ví dụ $n = 10$, $x = 100$, $y = 200$ Mbit/s, $z$ lớn ($m^* = 2.7$ khi hub còn nhận, $3.3$ khi đủ
+file):
+
+| Cách chia | Hub còn đang nhận | Hub đã đủ file |
+|---|---|---|
+| Tất cả ở hub ($m = 0$) | 20 | 20 |
+| Tất cả chuyển ($m = 10$) | 9.1 (hub vẫn là một luồng) | 10 |
+| $m = 3$ | 25 cho mọi người (hub bị giới hạn bởi $\dfrac{x}{4}$) | 1-1: 33, hub: 28.6 |
+| Cân bằng lý thuyết | 27.3 | 30 |
+
+**Quy tắc: chuyển từng người một.** Người gửi không biết $y$ (hub chỉ báo số byte đã gửi, không báo
+đường còn rộng bao nhiêu), nên không tính thẳng $m^*$ mà chuyển từng người rồi đo lại:
+
+1. Chọn người chậm nhất đang ở hub, tốc độ $r$ đo từ STATS trong 10 s gần nhất.
+2. Chuyển nếu $r \times 1.5 < \dfrac{x}{m + 2}$ khi hub còn đang nhận ($m$ người 1-1 sẵn có, thêm
+   người mới, thêm luồng hub), hoặc $r \times 1.5 < \dfrac{x}{m + 1}$ khi hub đã đủ file; và người
+   đó còn ít nhất 30 s nữa mới xong ở hub (chuyển đường tốn vài giây bắt tay).
+3. Chờ 10 s cho STATS mới rồi mới xét người tiếp theo.
+
+Quy tắc tự dừng gần $m^*$: mỗi lần một người rời hub, phần $y$ của những người còn lại tăng
+($\dfrac{y}{n-m}$), còn phần $x$ của người tiếp theo giảm. Khi người ở hub đã bị giới hạn bởi tốc
+độ hub nhận vào ($r = \dfrac{x}{m+1}$), điều kiện $1.5 \cdot \dfrac{x}{m+1} < \dfrac{x}{m+2}$ không
+bao giờ đúng, nên không ai chuyển thêm. Hệ số 1.5 làm quy tắc dừng sớm hơn $m^*$ một chút, để bù sai
+số đo và thời gian bắt tay.
+
+**Đo $x$.** Không có phòng chờ nên người gửi đẩy file lên hub ngay khi mở phòng, trước khi ai vào.
+Đệm đĩa không chờ người nhận, nên tốc độ hub nhận vào trong những giây đầu chính là $x$ (trừ khi
+đường vào của relay còn hẹp hơn). Người gửi lấy $x$ từ STATS khi chưa có luồng 1-1 nào, và giữ nguyên
+số đó từ lúc luồng 1-1 đầu tiên chạy (sau đó hub chỉ còn nhận $\dfrac{x}{m+1}$). Nếu upload xong
+trước khi ai chuyển, dùng số đo cuối.
+
+**Kiểm tra sau khi chuyển.** Số liệu của hub không cho biết người nhận chậm vì đường relay → người
+đó ($y_i$, croc đi thẳng sẽ giúp) hay vì đường xuống của chính họ ($z_i$, chuyển không giúp mà còn
+lấy bớt $x$ của người khác). Cũng không biết trước croc 1-1 có đi thẳng được không (với file dưới
+128 MiB croc chỉ thử LAN, không thử đi thẳng). Nên mỗi lần chuyển là một lần thử: tiến trình croc
+1-1 bên người gửi báo đường đi (LAN / đi thẳng / DERP / relay) và số byte đã gửi. Sau 15 s người
+gửi đưa người đó về hub nếu:
+
+| Kết quả | Vì sao về hub |
+|---|---|
+| croc 1-1 đi qua relay của nhóm | Dùng cùng $y$ như hub, lại tốn thêm $x$: luôn kém hơn hub |
+| tốc độ 1-1 < 1.2 × tốc độ ở hub ngay trước khi chuyển | Người đó bị giới hạn bởi $z_i$, hoặc DERP chậm: chuyển không có lợi |
+
+DERP là relay của Tailscale, không phải relay của nhóm, nên không dùng $y$; giữ lại nếu đủ nhanh.
+
+Đổi đường không mất dữ liệu: hai đường dùng chung định dạng file dở, nên đi tiếp từ chỗ đã nhận
+theo cả hai chiều (chỉ phần croc đã ghi sau chỗ hở đầu tiên bị gửi lại). Mỗi người chuyển sang 1-1
+tối đa một lần, để không đổi qua đổi lại.
+
+**Vì sao croc 1-1 qua relay luôn kém hub.** Với relay, mỗi người nhận tốn $s$ byte đường ra như
+nhau, dù hub gửi từ đĩa hay relay nối thẳng hai đầu croc. Khác nhau ở người gửi: hub cần người gửi
+tải lên $s$ một lần, croc 1-1 qua relay cần $s$ cho mỗi người. Vậy croc 1-1 chỉ có lợi khi nó
+**không** đi qua relay.
