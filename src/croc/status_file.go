@@ -48,14 +48,13 @@ func (c *Client) dataPathName() string {
 	}
 }
 
-// writeStatusFile overwrites Options.StatusFile in place with the current
-// status. Not temp-file-and-rename: on Windows a rename over a file the parent
+// writeStatusFile overwrites Options.StatusFile in place with s. Not temp-file-and-rename: on Windows a rename over a file the parent
 // is reading fails ("Access is denied"). A reader may instead catch the file
 // empty or half written; neither parses as JSON (the object's closing brace
 // is the last byte written), so readers skip a read that doesn't parse and
 // keep the previous value.
-func (c *Client) writeStatusFile() error {
-	b, err := json.Marshal(Status{Path: c.dataPathName(), Bytes: c.statusBytes.Load()})
+func (c *Client) writeStatusFile(s Status) error {
+	b, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
@@ -63,12 +62,23 @@ func (c *Client) writeStatusFile() error {
 }
 
 // startStatusFile writes the status file every statusFileInterval until the
-// returned stop is called; stop writes it one last time and waits.
+// returned stop is called; stop writes it one last time and waits. The last
+// write keeps the path seen while sending: by then croc may have torn the
+// data path down, and a closed tailcat bundle reports "derp" even for a
+// transfer that ran direct (seen 2026-12-03).
 func (c *Client) startStatusFile() (stop func()) {
 	done := make(chan struct{})
 	finished := make(chan struct{})
-	write := func() {
-		if err := c.writeStatusFile(); err != nil {
+	lastPath := ""
+	write := func(final bool) {
+		s := Status{Path: c.dataPathName(), Bytes: c.statusBytes.Load()}
+		if final && lastPath != "" {
+			s.Path = lastPath
+		}
+		if s.Path != "" {
+			lastPath = s.Path
+		}
+		if err := c.writeStatusFile(s); err != nil {
 			log.Debugf("status file: %v", err)
 		}
 	}
@@ -79,10 +89,10 @@ func (c *Client) startStatusFile() (stop func()) {
 		for {
 			select {
 			case <-done:
-				write()
+				write(true)
 				return
 			case <-tick.C:
-				write()
+				write(false)
 			}
 		}
 	}()
