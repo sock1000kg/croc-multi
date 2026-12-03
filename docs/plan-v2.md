@@ -9,7 +9,7 @@ Today the hub copies each DATA frame into an 8 MB RAM queue per receiver (`src/m
 
 Goal:
 1. **Disk buffer.** The hub spools the encrypted stream to disk for the life of the room, and each receiver reads at its own pace. The spool is deleted when the room closes, i.e. when the sender leaves. The sender must stay online; it is still the only holder of the key.
-2. **Route choice (sender online).** The hub reports measured rates. When a receiver's hub rate is clearly worse than what 1-1 could give (x/n), the sender moves that receiver to croc's own 1-1 client, which brings LAN → direct → relay. The decision is made once per receiver; `--route auto|hub|direct` overrides it.
+2. **Route choice (sender online).** The hub reports measured rates. The sender moves receivers to croc's own 1-1 client (LAN → direct → relay) **one at a time**, while that still beats the hub for them, so the sender's upload (x) and the relay's egress (y) are both used (D23; the math is in [danh-doi.md](danh-doi.md) §8.6). Each move is checked, and undone if croc 1-1 went through the relay or is not faster (D25). `--route auto|hub|direct` overrides it.
 3. **Resume on either route.** A receiver that re-runs `croc --multi CODE` into the same `--out` folder continues from its partial files, whichever route wrote them, even if the sender restarted with the same files. A reconnect runs PAKE again and goes through `--approve` again.
 4. **No lobby.** The sender starts uploading immediately. `--receivers N` is a maximum.
 
@@ -33,14 +33,17 @@ The project is still in development and has no existing clients, so the wire pro
 | D12 | Approval prompts mid-transfer | Prompts now appear while the progress line is being redrawn. The approver gets `pause/resume` hooks; `multi_ui.go` stops redrawing while a prompt is open, then redraws. The approver's ctx becomes the session ctx (it used to be the lobby ctx). |
 | D13 | Clock and bench lines | Per receiver: from its START to its `done`, measured on the sender. `role=send`: from the sender's start to the last slot's `done`. Update `docs/bench.md` "Cách tính" and `docs/test-steps.md`. |
 | D14 | Room too big for the buffer | The hub refuses the JOIN if `totalSize` doesn't fit the room or global limits. The sender prints "file larger than this relay's buffer (X GB)". There is no RAM fallback. |
-| D15 | Joining after the upload finished | The hub serves from disk. The route rule uses the last measured upload rate x. |
+| D15 | Joining after the upload finished | The hub serves from disk. The route rule uses the x measured in D24. |
 | D16 | Sender leaves mid-transfer | The receiver keeps its partials and sidecar, and prints "sender left; run the same command again to resume once the sender is back". The existing no-sender retry (30 s) stays. |
-| D17 | 1-1 progress | MVP: the sender UI shows state `1-1` and the route, with no byte counter (`croc.Client.TotalSent` is written without a lock, so reading it would be a data race). Byte counts come later. |
+| D17 | 1-1 progress | The sender's croc child reports its path and bytes sent through a status file (D25), so the UI shows bytes for `1-1` receivers too. Our process never reads `croc.Client.TotalSent` (it resets per file and is a data race from outside). |
 | D18 | Relay flags | Remove `--multi-queue-mb`. Keep `--multi-stall-timeout`, now meaning one Send blocked this long. Add the spool flags (§5). |
 | D19 | Web (croc-web) | Out of scope for this plan. |
 | D20 | How the 1-1 route runs croc | As a **child process** of our own executable (`os.Executable()`), `croc send` / `croc receive`, never croc as a library. Tested 2026-12-02: as a library, `Quiet` replaces `os.Stderr` for the whole process (it would silence our UI, and it is the only global write between two clients); without `Quiet`, croc prints the relay password, the 1-1 code and its own progress bars. A child isolates all of that. Child setup: `CROC_SECRET` and `CROC_PASS` in the environment (not in `ps`); `CROC_CONFIG_DIR` set to an empty temp folder so a user's `--remember` settings or classic mode can't override our flags; global flags (`--relay`, `--yes`, `--quiet`, `--no-update-check`, `--overwrite` for receive) **before** the subcommand; `--out <dir>` instead of `chdir`; output discarded. |
 | D21 | Which sends may use the 1-1 route | Only when all of these hold; otherwise every receiver of that send stays on the hub: (1) no argument on the command line is a symlink (our manifest follows it, croc sends a symlink); (2) no exclusion contains a comma or leading/trailing whitespace (the CLI splits on commas and trims); (3) the joined `--exclude-file` value is under 30 000 characters (Windows command-line limit); (4) **proof:** `croc.GetFilesInfoWithExactExclusionsContext(args, exclusions)`, the same function the child runs, returns exactly the manifest's (path, size) set and empty dirs. (4) catches the case where one exclusion also hits a normal file in another folder argument, because croc applies the list to every folder. The check runs once, before any route decision. |
 | D22 | Child lifecycle (mandatory) | The hub link is the control plane; the croc child never outlives it. Tested: a croc receiver whose sender died hangs for minutes, and a croc sender with no receiver waits forever. Rules: start every child with `exec.CommandContext` and a ctx derived from that receiver's session; `cmd.Cancel` sends `os.Interrupt` (croc closes its file and exits; measured 0.01 s), `cmd.WaitDelay = 3s` then SIGKILL. Receiver: cancel on `sender-gone`, on losing its hub link, and on Ctrl+C; keep the partials and sidecar, print D16's message. Sender: start its child **before** sending `direct`; cancel that receiver's child on its `MEMBER_LEFT` / hub drop, on Ctrl+C, and when the receiver reports `ready{Reason: "direct-failed"}` (its child exits 1 after ~5 s when no sender is reachable; it retries 3 times first), after which the slot goes back to the hub for good. A dropped receiver that comes back is handled as a new join (D5), which starts a fresh child with a new secret. |
+| D23 | How many receivers move to 1-1 | One at a time; never all at once. Every 10 s, if no move is being checked (D25), take the slowest receiver on the hub (rate r from the last 10 s of STATS) and move it if `r × 1.5 < x / (m + 2)` while the hub is still taking in the upload, or `r × 1.5 < x / (m + 1)` after, where m = receivers already on 1-1 (the hub counts as one stream on the sender's upload), **and** it still has at least 30 s left on the hub (`remaining / r`). A receiver moves at most once. The rule stops by itself near the balance point `m* = (n·x − y)/(x + y)` (upload running) or `n·x/(x + y)` (after), where every receiver gets about `(x + y)/n`: once hub receivers are capped by the hub's intake `x/(m+1)`, the condition can no longer hold. `--route hub` never moves anyone; `--route direct` moves everyone right after `ready`, with no D25 check. |
+| D24 | Measuring x | There is no lobby and the spool doesn't wait for receivers, so the hub's intake in the first seconds is the sender's upload rate. The hub sends STATS from the moment the room opens (not only when it has receivers). The sender takes x = intake rate over the last 10 s while no 1-1 child is running, and freezes it when the first child starts (after that the hub only gets `x/(m+1)`). If the upload finishes first, the last value stays. |
+| D25 | Checking a move, and moving back | The sender's croc child writes `{"path","bytes"}` every second to a status file named by the env var `CROC_MULTI_STATUS_FILE` (set by `multidirect`). `path` is `lan`, `direct`, `derp`, `relay`, or empty while croc negotiates. 15 s after the move the sender moves the receiver back to the hub if path is `relay` (same y as the hub, plus another copy of x: always worse) or if its 1-1 rate < 1.2 × its hub rate just before the move (it was limited by its own download, or DERP is slow). Moving back: cancel the sender's child (D22), send `hub` to the receiver; it cancels its child, saves the sidecar and sends `ready{resume}`; the sender sends `START(k)`. No data is lost: both routes share the partial format (D7). The slot stays on the hub for good. |
 
 ## Resume mechanics
 
@@ -89,7 +92,7 @@ Split the 600-line `hub.go` into:
 - `hub.go`: Config, Hub, Serve, JOIN parsing;
 - `sender.go`: `serveSender`. DATA is appended to the spool; it handles START/STOP/KICK/DIRECT; on exit, `spool.Close()`;
 - `receiver.go`: `serveReceiver` plus the writer, which sends control frames first (a small chan) and otherwise the next spool record once the member is started;
-- `stats.go`: the STATS ticker.
+- `stats.go`: the STATS ticker, from the moment the room opens (D24).
 
 `QueueBytes` and `enqueue`'s stall logic go away. The idle timeout stays. The relay wiring stays `tcp.Server.multiHub` (`src/tcp/tcp.go:115`, `options.go:162`), now given a spool Manager.
 
@@ -99,7 +102,7 @@ Split the 600-line `hub.go` into:
   - one loop handles joins, route decisions, per-receiver results and STATS;
   - it exits per D3.
 - `join.go` (new, replaces `lobby.go`'s run/drain/kickPending): every `MEMBER_JOINED` → `authorizeReceiver` (kept) → `ready{receiverID, resume}` → slot check (D2/D5) → `START(RecordIndex(...))` or a 1-1 handover. The guess limiter and the approver are kept.
-- `route.go` (new): a pure `chooseRoute(hubRate, x, n, margin) Route`. It moves a receiver to 1-1 when `hubRate × 1.5 < x / n` after a 10 s probe from its START. It decides once and honours `--route`. A comment states the formula and its limit: with `Transport: auto`, croc 1-1 goes direct only for transfers of at least 128 MiB (`src/croc/tailcat_negotiation.go:26`); below that, it gains only LAN.
+- `route.go` (new): two pure functions, `pickMove` (D23) and `keepDirect` (D25). A comment states the formula and its limit: with `Transport: auto`, croc 1-1 tries direct only for transfers of at least 128 MiB (`src/croc/tailcat_negotiation.go:26`); below that, it gains only LAN, and D25 moves the receiver back when it lands on the relay.
 - `direct.go` (new): only for sends that passed D21. Generate a secret with `codephrase.Generate`, send `STOP(id)` and `direct{secret}`, then `multidirect.Send` (the croc child, D20, D22).
 - `manifest.go`: also return `exclusions` (D10) and the D21 eligibility result.
 - `approve.go`: pause/resume hooks and the session ctx (D12).
@@ -114,10 +117,17 @@ Split the 600-line `hub.go` into:
 - `direct.go` (new): on `direct{secret}`:
   1. stop consuming DATA and save the sidecar;
   2. run `multidirect.Receive` (the croc child with `--out`, D20), cancelled per D22;
-  3. on exit code 0, mark the files verified (D9) and send `done{token}` over the hub link.
+  3. on exit code 0, mark the files verified (D9) and send `done{token}` over the hub link;
+  4. on `hub` (D25): cancel the child, save the sidecar, send `ready{resume}` and go back to reading DATA.
 
   `--overwrite` is safe because `multirecv.New` has already rejected unrelated existing files.
 - `stream.go`/`client.go`: the loop also watches for `direct`. It prints D16's message when the sender is gone.
+
+### 4b. `src/croc` — status file for the 1-1 child (D25)
+- `Options.StatusFile`, read by the CLI from the env var `CROC_MULTI_STATUS_FILE` only (no flag, users never see it).
+- An atomic byte counter, incremented next to the sender's `c.TotalSent += n` (`src/croc/croc.go`, the sender unit loop: the only place sending adds to it).
+- While `Send` runs, a goroutine writes `{"path":…,"bytes":N}` to the file every second (temp file, then rename). `path` from what croc already tracks: `selectedDataTransport` + `peerToPeerDataPath()` → `lan` (relay transport over a peer-to-peer route), `relay`, `direct` (tailcat direct), `derp` (tailcat, not direct), `""` (not chosen yet).
+- A file, not stdout: croc's output is not reliably clean even with `--quiet`, and extra file handles don't work on Windows.
 
 ### 5. CLI and deploy
 - `croc relay` (`src/cli/cli.go:179-181`, `1203-1213`):
@@ -147,7 +157,7 @@ Split the 600-line `hub.go` into:
 3. **No lobby + resume**: `join.go`, slots (D2–D6), sidecar, croc-format partials, removal of room-locked and `--timeout`, UI changes (D12, D13).
 4. **1-1 route**: `route.go`, both `direct.go` files, `--route`, the UI route column.
 
-Every new file starts with a short comment explaining its role and which decision, formula or contract section it implements. The pure logic (`RecordIndex`, `chooseRoute`, `resumePoints`, slot assignment) is kept apart from I/O so it can be table-tested.
+Every new file starts with a short comment explaining its role and which decision, formula or contract section it implements. The pure logic (`RecordIndex`, `pickMove`, `keepDirect`, `resumePoints`, slot assignment) is kept apart from I/O so it can be table-tested.
 
 ## Spike results (2026-12-02, one machine, local relay)
 - Two concurrent croc 1-1 sends: both correct. croc picks free local relay ports itself; receivers took the LAN path.
@@ -165,7 +175,7 @@ Every new file starts with a short comment explaining its role and which decisio
 - Unit tests:
   - `multispool`: append/read, a blocking reader, limits, deletion on close, the startup sweep;
   - `RecordIndex` against the real `StreamFiles` output;
-  - `chooseRoute` table;
+  - `pickMove` and `keepDirect` tables;
   - `resumePoints`, including a croc-1-1-made partial;
   - slot assignment: known ID, new ID, full.
 - Hub tests (`multihub.Pipe`):

@@ -55,10 +55,11 @@ V0 (T) ──┬─ D: V1a spool ─► V1b hub ──────────�
 | V1b-1 | D | V1a | Hub phát từ spool, `START`/`STOP`, bỏ lockstep và khóa phòng (mục 3.3); ngày 3 |
 | V1b-2 | D | V1b-1 | `STATS`, cờ relay, tách file, deploy (mục 3.3) |
 | V1c | N | V0 (thử với hub thật trong bộ nhớ, hub cũ cũng được) | Bỏ phòng chờ, slot, START (mục 3.4) |
-| V1d | N | V1c, V1g (`chooseRoute` thử bảng ngay; số đo thật cần `STATS` của V1b-2) | Chọn đường, gọi `multidirect.Send` |
+| V1d | N | V1c, V1g (`pickMove`/`keepDirect` thử bảng ngay; số đo thật cần `STATS` của V1b-2) | Chọn đường từng người một, kiểm tra, đưa về hub (D23–D25), gọi `multidirect.Send` |
 | V1e | L | V0 | File dở kiểu croc, tệp trạng thái, `resumePoints` (mục 3.5) |
-| V1f | L | V1e, V1g | Nhận lệnh `direct`, gọi `multidirect.Receive` |
-| V1g | T | V0 | `multidirect` + bài thử rủi ro (mục 3.6) |
+| V1f | L | V1e, V1g | Nhận lệnh `direct` và `hub`, gọi `multidirect.Receive` |
+| V1g | T | V0, V1b-3 (chỉ cho `onStatus`) | `multidirect` + bài thử rủi ro (mục 3.6) |
+| V1b-3 | D | — | Tệp trạng thái của croc con (`CROC_MULTI_STATUS_FILE`, D25; mục 3.3) |
 | V1h | T | V0 (ghép sau V1c) | Giao diện người gửi mới (mục 3.7) |
 | V2 | L dẫn, cả nhóm | tất cả V1 | `TestV2FullInMemory` và bài thử một máy ở mục 4 qua |
 | V3 | D dẫn, cả nhóm | V2 | Relay Azure dựng lại với spool trên `/mnt`; ma trận ở mục 4 qua; số đo vào `docs/bench.md` |
@@ -122,7 +123,7 @@ func RecordIndex(sizes []int64, fileIdx int, offset int64) (uint64, error)
 
 ```go
 type Control struct {
-    Type       string       `json:"t"`                    // ready | progress | done | fail | direct
+    Type       string       `json:"t"`                    // ready | progress | done | fail | direct | hub
     ReceiverID string       `json:"rid,omitempty"`        // ready: 32 ký tự hex (16 byte)
     Resume     []FileResume `json:"resume,omitempty"`     // ready
     Bytes      *int64       `json:"bytes,omitempty"`      // progress, done
@@ -139,6 +140,7 @@ type FileResume struct {
 ```
 
 Thêm hằng tên loại (`ControlReady = "ready"`, ...) để không gõ chuỗi tay.
+Thêm sau V0 (D25, T): `ControlHub = "hub"` (gửi → nhận, không có trường nào).
 
 **Phạm vi V0 để `develop-v2` luôn xanh** (thay đổi chạm cả hai đầu của dây đi trong **một** PR):
 
@@ -196,7 +198,8 @@ func (s *Spool) Close() error                             // đánh thức mọi
   dùng `SetWriteDeadline` (`comm.Comm` xóa hạn mỗi lần đọc; xem `phan-cong.md`, M1a).
 - Bỏ `locked`, `QueueBytes`, `enqueue`. Giữ: giới hạn số kết nối (`maxReceivers`), idle timeout,
   PING, KICK, `bad-frame`, log ngắn tên phòng.
-- `STATS` mỗi 2 giây cho người gửi, chỉ khi phòng có ít nhất một người nhận.
+- `STATS` mỗi 2 giây cho người gửi **từ lúc mở phòng**, kể cả khi chưa có người nhận (D24: người gửi
+  đo $x$ trước khi ai vào).
 - `serveSender` thoát → `spool.Close()` **trước** khi báo `sender-gone`, để không ai đọc tiếp.
 - Cờ relay: bỏ `--multi-queue-mb`; thêm `--multi-spool-dir`, `--multi-spool-max-gb`,
   `--multi-room-max-gb`, `--multi-spool-min-free-mb`; đổi `Usage` của `--multi-stall-timeout`.
@@ -207,6 +210,16 @@ func (s *Spool) Close() error                             // đánh thức mọi
 - Kiểm chứng: người nhận không đọc không làm chậm người khác; `START(k)` phát từ bản ghi k;
   `STOP` rồi `START(k2)`; người vào sau khi có DATA vẫn vào được; người gửi thoát thì file spool biến
   mất; JOIN quá lớn bị từ chối.
+- **V1b-3, tệp trạng thái của croc con (D25, `plan-v2.md` §4b):**
+  - `croc.Options.StatusFile`; CLI đọc từ biến môi trường `CROC_MULTI_STATUS_FILE` (không thêm cờ);
+  - bộ đếm byte `atomic.Int64`, cộng ngay cạnh `c.TotalSent += int64(n)` trong vòng gửi khối
+    (`src/croc/croc.go`); `TotalSent` tự về 0 mỗi file nên không dùng;
+  - khi `Send` chạy, một goroutine ghi `{"path":"…","bytes":N}` mỗi giây (file tạm rồi `os.Rename`).
+    `path`: `lan` (đường relay nhưng route ngang hàng), `relay`, `direct` (tailcat đi thẳng), `derp`
+    (tailcat không đi thẳng), `""` (chưa chọn), lấy từ `selectedDataTransport` và
+    `peerToPeerDataPath()`;
+  - kiểm chứng: gửi croc 1-1 thật qua relay cục bộ với biến môi trường đặt: cuối cùng `bytes` bằng
+    kích thước file và `path` khác rỗng. Không đặt biến thì không có file nào được tạo.
 
 ### 3.4 Người gửi (N, V1c + V1d)
 
@@ -241,20 +254,32 @@ type slot struct {
 - `approve.go`: ctx của approver = ctx của phiên; thêm `pause, resume func()` (UI gắn vào, mục 3.7),
   gọi `pause` ngay trước câu hỏi và `resume` ngay sau khi có câu trả lời.
 - `done`: vẫn `CheckDoneToken(dataKey, memberID hiện tại của slot)` (D6).
-- `route.go` (V1d), hàm thuần, test bảng:
+- `route.go` (V1d), hai hàm thuần, test bảng (công thức và lý do: `danh-doi.md` mục 8.6):
 
   ```go
-  // chooseRoute: chuyển sang 1-1 khi hub cho người này chậm hơn rõ so với
-  // phần đường lên người gửi chia đều cho n người (danh-doi.md, mục 8).
-  func chooseRoute(hubRate, uploadRate float64, n int) Route // RouteDirect nếu hubRate*1.5 < uploadRate/n
+  type HubPeer struct {
+      ID        uint16
+      Rate      float64 // byte/giây ở hub, 10 giây gần nhất của STATS
+      Remaining int64   // byte còn thiếu
+  }
+  // pickMove (D23): người chậm nhất ở hub, nếu Rate*1.5 < x/(direct+2) khi hub còn đang
+  // nhận file (x/(direct+1) khi đã đủ) và Remaining/Rate >= 30 s. direct = số người đang 1-1.
+  func pickMove(peers []HubPeer, x float64, direct int, uploadDone bool) (id uint16, ok bool)
+  // keepDirect (D25): false nếu path == "relay" hoặc directRate < 1.2*hubRateBefore.
+  func keepDirect(path string, directRate, hubRateBefore float64) bool
   ```
 
-  - Tính tốc độ từ hiệu số giữa hai `STATS` cách nhau 6 giây.
-  - `uploadRate` là `Ingest` trong cùng khoảng; nếu tải lên đã xong thì dùng trung bình cả lượt
-    tải lên (D15).
-  - `n` là số slot đang nhận.
-  - Chỉ đánh giá một lần cho mỗi slot, 10 giây sau START. `--route hub|direct` bỏ qua quy tắc
-    (`direct` chuyển ngay sau `ready`).
+  - Hằng số cố định: cửa sổ đo 10 giây, xét lại mỗi 10 giây, kiểm tra 15 giây sau khi chuyển, hệ
+    số 1.5 và 1.2, tối thiểu 30 giây còn lại.
+  - `x` (D24): tốc độ `Ingest` trong 10 giây gần nhất **khi chưa có croc con nào**; giữ nguyên từ
+    lúc croc con đầu tiên chạy. Tải lên xong trước đó thì giữ số cuối. `uploadDone` khi
+    `Ingest` = kích thước JOIN.
+  - Điều phối: mỗi lần chỉ một người đang được thử; chưa có kết quả `keepDirect` thì không chuyển
+    người khác. Mỗi người chuyển sang 1-1 tối đa một lần.
+  - `keepDirect` trả `false`: hủy croc con của người đó (D22), gửi `Control{Type: hub}`; khi nhận lại
+    `ready{resume}` thì `START(RecordIndex(...))` như người nối lại. Người đó ở hub tới hết lượt.
+  - `--route hub`: không bao giờ chuyển. `--route direct`: chuyển mọi người ngay sau `ready`, không
+    chạy `keepDirect`.
 - Chuyển 1-1 **chỉ khi lượt gửi đủ điều kiện D21**; không đủ thì mọi người nhận ở lại hub và
   `--route direct` báo lỗi ngay khi khởi động. Chuyển: `STOP(member)`, gửi
   `Control{Type: direct, Secret: codephrase.Generate()}`, rồi `multidirect.Send(ctx, …)` trong
@@ -316,6 +341,9 @@ type slot struct {
     khi hub báo `sender-gone`, khi mất kết nối hub, hay khi Ctrl+C (D22): giữ file dở và tệp trạng
     thái, in thông báo D16;
   - mã thoát 0 thì đánh dấu mọi file `verified` (D9) và gửi `done{token}` qua hub.
+- **V1f, lệnh `hub` (D25):** hủy `ctx` của croc con, chờ `Receive` trả về, lưu tệp trạng thái, mở lại
+  `Receiver` từ tệp trạng thái, gửi `ready{rid, resume}` (không có `reason`), rồi đọc `DATA` tiếp.
+  Cùng đường với `direct-failed`, chỉ khác là không gửi `reason`.
 - Kiểm chứng:
   - kill ở ~50 % rồi chạy lại cùng lệnh: chỉ tải phần thiếu (`resumed=` ≈ phần đã có);
   - người gửi khởi động lại với cùng file: người nhận vẫn nối tiếp;
@@ -336,7 +364,12 @@ type Options struct {
     Exclusions []string // chỉ người gửi: từ buildManifest (D10)
     OutDir     string   // chỉ người nhận
 }
-func Send(ctx context.Context, o Options) error    // trả lỗi khi con thoát khác 0 hay ctx hủy
+type Status struct {
+    Path  string // "lan" | "direct" | "derp" | "relay" | "" (chưa chọn)
+    Bytes int64  // byte croc con đã gửi
+}
+// onStatus được gọi khoảng mỗi giây với nội dung tệp trạng thái của croc con (D25); có thể nil.
+func Send(ctx context.Context, o Options, onStatus func(Status)) error // trả lỗi khi con thoát khác 0 hay ctx hủy
 func Receive(ctx context.Context, o Options) error
 func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thuần, test bảng
 ```
@@ -348,7 +381,9 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
   - người gửi: `send --exclude-file <exclusions nối bằng dấu phẩy> <paths...>` (bỏ
     `--exclude-file` khi danh sách rỗng);
   - môi trường: `CROC_SECRET`, `CROC_PASS`, `CROC_CONFIG_DIR=<thư mục tạm rỗng>` (xóa khi con
-    thoát), không đưa bí mật lên dòng lệnh;
+    thoát), không đưa bí mật lên dòng lệnh; người gửi thêm
+    `CROC_MULTI_STATUS_FILE=<thư mục tạm đó>/status.json`. `Send` đọc file mỗi giây (bỏ qua khi chưa
+    có hay đọc lỗi) và gọi `onStatus`;
   - stdout/stderr của con: bỏ đi (`io.Discard`); khi `--debug` thì ghi ra file log tạm.
 - Vòng đời (D22, bắt buộc): `exec.CommandContext`; `cmd.Cancel` gửi `os.Interrupt`;
   `cmd.WaitDelay = 3 * time.Second`, sau đó SIGKILL. Trên Windows `Signal(os.Interrupt)` lỗi nên con
@@ -377,7 +412,8 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
 - `src/cli/multi_ui.go`:
   - bỏ trạng thái phòng chờ (`start` "zero while in the lobby", dòng 38; dòng 156–173), dùng
     `started` của từng người;
-  - thêm cột đường đi (`hub` / `1-1`). Người đi `1-1` hiện trạng thái, không có số byte (D17);
+  - thêm cột đường đi (`hub` / `1-1`, kèm `lan`/`direct`/`derp` khi biết). Người đi `1-1` cũng có số
+    byte, lấy từ `Status.Bytes` (D17);
   - gắn `pause/resume` của approver: `pause` xóa dòng tiến độ và dừng ticker; `resume` vẽ lại.
 - Tóm tắt cuối: `k/N xong`, liệt kê người chưa xong khi Ctrl+C.
 - Dòng `bench:`: `role=send-peer` thêm `route=hub|1-1`; `seconds` tính từ START của người đó (D13).
@@ -393,7 +429,7 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
 - Mỗi file mới mở đầu bằng comment: file làm gì, theo quyết định / mục hợp đồng nào
   (`// D7: croc-style partial files, see docs/plan-v2.md`).
 - Comment trong code viết tiếng Anh như phần lớn codebase. Hàm thuần (không I/O) tách riêng để test
-  bảng: `RecordIndex`, `chooseRoute`, `resumePoints`, gán slot.
+  bảng: `RecordIndex`, `pickMove`, `keepDirect`, `resumePoints`, gán slot.
 - Lỗi bọc bằng `%w`. Lỗi đi tới người dùng in qua UI, không `fmt.Println` rải rác.
 - Không thêm biến toàn cục mới, trừ biến để test thay thế (như `askApproval`).
 - Không để `TODO` không tên người.
