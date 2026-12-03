@@ -383,7 +383,9 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
 
 - `command` dựng lệnh (test so chuỗi được):
   - chương trình: `os.Executable()`, tức chính binary `croc` đang chạy;
-  - cờ toàn cục **trước** lệnh con: `--relay R --yes --quiet --no-update-check`, người nhận thêm
+  - cờ toàn cục **trước** lệnh con: `--relay R --yes --quiet --no-update-check --ignore-stdin` (thiếu
+    `--ignore-stdin` thì croc gửi coi stdin là pipe nếu nó không phải terminal, đọc stdin làm dữ liệu
+    và không bao giờ gửi file; đã thử 03/12), người nhận thêm
     `--overwrite --out DIR`;
   - người gửi: `send --exclude-file <exclusions nối bằng dấu phẩy> <paths...>` (bỏ
     `--exclude-file` khi danh sách rỗng);
