@@ -42,6 +42,12 @@ wire protocol.
   `wgcfg.PeerConfig`, following the API migration in upstream commit
   [`522df6f59825dc8da3a1fbcaaf4e549594d3e458`](https://github.com/tailscale/tailcat/commit/522df6f59825dc8da3a1fbcaaf4e549594d3e458).
   Only `AllowedIPs` is populated; the optional preshared key stays zero.
+- `tailcat.go`: backport upstream commit
+  [`877c996f`](https://github.com/tailscale/tailcat/commit/877c996f079ab77cbac61cd53b265ca320f8cf6c)
+  ("resend meow pings instead of betting the timeout on one packet"). Without
+  it, a receiver that reached DERP before the sender lost its single meow ping
+  and the Tailcat dial timed out after 10 seconds; measured 2026-12-03 as about
+  half of forced-Tailcat first attempts between two machines on one LAN.
 - `tailcat_test.go`: includes croc's client revocation regression test.
 - `croc_compat_test.go`: verifies historical connection blobs, 64-bit region
   IDs, numeric JSON display, and peer configuration compatibility.
@@ -52,7 +58,7 @@ selective compatibility backports do not change the recorded snapshot commit.
 The patched networking source hashes are listed below.
 
 ```text
-b35b0c74dd88209210756d72e0c9413b8f53078cdf8c57d7cf3b569336fa6af3  tailcat.go
+e03deaab4a568d23a76b9cbd38e4394b8b77a92b12cee02b5ecef2a444fd1b3c  tailcat.go
 6db28d7ab032ac35e399468b328a74cfc563066bcc256d8883041cb3cfcceab4  wire.go
 749cf062c79f531b02b6891dcbcf5fce1e8b1b1286e95a3755c49a2538424a0b  pickregion.go
 9c188c59c09aa67ab5d96d2c95eeeadc46e5e6258a9ef52a648d87464fe6e91b  pickregion_js.go
