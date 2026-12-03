@@ -24,8 +24,13 @@ const (
 	tailcatStatusFallback           = "fallback"
 	selectedTransportTailcat        = 1
 	autoTailcatThresholdBytes int64 = 128 * 1024 * 1024
-	stagedRelayDelay                = 350 * time.Millisecond
-	stagedSelectionTimeout          = 8 * time.Second
+	// stagedRelayDelay is the head start Tailcat gets before the sender also
+	// opens the relay; whichever is ready first carries the transfer. Upstream
+	// uses 350 ms, which a nearby relay always wins against Tailcat's DERP
+	// handshake (measured 0.55-1.3 s, 2026-12-03). Multi-send prefers LAN and
+	// direct paths to any relay, so Tailcat gets a full second.
+	stagedRelayDelay       = time.Second
+	stagedSelectionTimeout = 8 * time.Second
 )
 
 type tailcatClientState struct {
