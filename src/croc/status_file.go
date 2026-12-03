@@ -48,18 +48,18 @@ func (c *Client) dataPathName() string {
 	}
 }
 
-// writeStatusFile replaces Options.StatusFile with the current status. It
-// writes a temporary file and renames it, so a reader never sees half a file.
+// writeStatusFile overwrites Options.StatusFile in place with the current
+// status. Not temp-file-and-rename: on Windows a rename over a file the parent
+// is reading fails ("Access is denied"). A reader may instead catch the file
+// empty or half written; neither parses as JSON (the object's closing brace
+// is the last byte written), so readers skip a read that doesn't parse and
+// keep the previous value.
 func (c *Client) writeStatusFile() error {
 	b, err := json.Marshal(Status{Path: c.dataPathName(), Bytes: c.statusBytes.Load()})
 	if err != nil {
 		return err
 	}
-	tmp := c.Options.StatusFile + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, c.Options.StatusFile)
+	return os.WriteFile(c.Options.StatusFile, b, 0o600)
 }
 
 // startStatusFile writes the status file every statusFileInterval until the

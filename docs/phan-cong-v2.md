@@ -221,7 +221,9 @@ func (s *Spool) Close() error                             // đánh thức mọi
   - `croc.Options.StatusFile`; CLI đọc từ biến môi trường `CROC_MULTI_STATUS_FILE` (không thêm cờ);
   - bộ đếm byte `atomic.Int64`, cộng ngay cạnh `c.TotalSent += int64(n)` trong vòng gửi khối
     (`src/croc/croc.go`); `TotalSent` tự về 0 mỗi file nên không dùng;
-  - khi `Send` chạy, một goroutine ghi `{"path":"…","bytes":N}` mỗi giây (file tạm rồi `os.Rename`).
+  - khi `Send` chạy, một goroutine ghi `{"path":"…","bytes":N}` mỗi giây, ghi đè tại
+    chỗ bằng `os.WriteFile` (không đổi tên file tạm: trên Windows đổi tên đè lên file đang bị đọc thì
+    lỗi "Access is denied", đã gặp khi thử 03/12).
     `path`: `lan` (đường relay nhưng route ngang hàng), `relay`, `direct` (tailcat đi thẳng), `derp`
     (tailcat không đi thẳng), `""` (chưa chọn), lấy từ `selectedDataTransport` và
     `peerToPeerDataPath()`;
@@ -392,7 +394,8 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
   - môi trường: `CROC_SECRET`, `CROC_PASS`, `CROC_CONFIG_DIR=<thư mục tạm rỗng>` (xóa khi con
     thoát), không đưa bí mật lên dòng lệnh; người gửi thêm
     `CROC_MULTI_STATUS_FILE=<thư mục tạm đó>/status.json`. `Send` đọc file mỗi giây (bỏ qua khi chưa
-    có hay đọc lỗi) và gọi `onStatus`;
+    có, đọc lỗi, hay nội dung không phải JSON hợp lệ: file được ghi đè tại chỗ nên có thể bắt gặp lúc
+    rỗng hay ghi dở) và gọi `onStatus` với lần đọc hợp lệ gần nhất;
   - stdout/stderr của con: bỏ đi (`io.Discard`); khi `--debug` thì ghi ra file log tạm.
 - Vòng đời (D22, bắt buộc): `exec.CommandContext`; `cmd.Cancel` gửi `os.Interrupt`;
   `cmd.WaitDelay = 3 * time.Second`, sau đó SIGKILL. Trên Windows `Signal(os.Interrupt)` lỗi nên con

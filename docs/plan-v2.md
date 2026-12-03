@@ -126,7 +126,7 @@ Split the 600-line `hub.go` into:
 ### 4b. `src/croc` — status file for the 1-1 child (D25)
 - `Options.StatusFile`, read by the CLI from the env var `CROC_MULTI_STATUS_FILE` only (no flag, users never see it).
 - An atomic byte counter, incremented next to the sender's `c.TotalSent += n` (`src/croc/croc.go`, the sender unit loop: the only place sending adds to it).
-- While `Send` runs, a goroutine writes `{"path":…,"bytes":N}` to the file every second (temp file, then rename). `path` from what croc already tracks: `selectedDataTransport` + `peerToPeerDataPath()` → `lan` (relay transport over a peer-to-peer route), `relay`, `direct` (tailcat direct), `derp` (tailcat, not direct), `""` (not chosen yet).
+- While `Send` runs, a goroutine writes `{"path":…,"bytes":N}` to the file every second, overwriting it in place (a rename over a file being read fails on Windows, seen 2026-12-03; readers skip a read that isn't valid JSON). `path` from what croc already tracks: `selectedDataTransport` + `peerToPeerDataPath()` → `lan` (relay transport over a peer-to-peer route), `relay`, `direct` (tailcat direct), `derp` (tailcat, not direct), `""` (not chosen yet).
 - A file, not stdout: croc's output is not reliably clean even with `--quiet`, and extra file handles don't work on Windows.
 
 ### 5. CLI and deploy
