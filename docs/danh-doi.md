@@ -333,20 +333,22 @@ trước khi ai chuyển, dùng số đo cuối.
 lấy bớt $x$ của người khác). Cũng không biết trước croc 1-1 có đi thẳng được không (với file dưới
 128 MiB croc chỉ thử LAN, không thử đi thẳng). Nên mỗi lần chuyển là một lần thử: tiến trình croc
 1-1 bên người gửi báo đường đi (LAN / đi thẳng / DERP / relay) và số byte đã gửi. Sau 15 s người
-gửi đưa người đó về hub nếu:
+gửi giữ 1-1 nếu tốc độ 1-1 ≥ 1.05 × tốc độ của người đó ở hub ngay trước khi chuyển, bất kể đường
+đi; nếu không thì đưa về hub (người đó bị giới hạn bởi $z_i$, hoặc relay công cộng / DERP chậm).
 
-| Kết quả | Vì sao về hub |
-|---|---|
-| croc 1-1 đi qua relay của nhóm | Dùng cùng $y$ như hub, lại tốn thêm $x$: luôn kém hơn hub |
-| tốc độ 1-1 < 1.2 × tốc độ ở hub ngay trước khi chuyển | Người đó bị giới hạn bởi $z_i$, hoặc DERP chậm: chuyển không có lợi |
+Vì sao chỉ cần hơn 5%: chuyển một người đi đã trả lại phần $y$ của họ cho những người còn ở hub,
+nên người chuyển chỉ cần không thiệt; 5% là phần dư cho sai số đo và thời gian croc dựng kết nối.
 
-DERP là relay của Tailscale, không phải relay của nhóm, nên không dùng $y$; giữ lại nếu đủ nhanh.
+Croc 1-1 không đi qua relay của nhóm: tiến trình con dùng relay công cộng của croc (plan-v2 D20),
+theo thứ tự LAN → tailcat đi thẳng → relay công cộng. Relay công cộng và DERP (relay của Tailscale)
+là máy khác, không dùng $y$, nên chỉ cần xét tốc độ.
 
 Đổi đường không mất dữ liệu: hai đường dùng chung định dạng file dở, nên đi tiếp từ chỗ đã nhận
 theo cả hai chiều (chỉ phần croc đã ghi sau chỗ hở đầu tiên bị gửi lại). Mỗi người chuyển sang 1-1
 tối đa một lần, để không đổi qua đổi lại.
 
-**Vì sao croc 1-1 qua relay luôn kém hub.** Với relay, mỗi người nhận tốn $s$ byte đường ra như
+**Vì sao croc 1-1 qua relay của nhóm luôn kém hub** (nên tiến trình con không dùng relay của nhóm).
+Với relay, mỗi người nhận tốn $s$ byte đường ra như
 nhau, dù hub gửi từ đĩa hay relay nối thẳng hai đầu croc. Khác nhau ở người gửi: hub cần người gửi
 tải lên $s$ một lần, croc 1-1 qua relay cần $s$ cho mỗi người. Vậy croc 1-1 chỉ có lợi khi nó
-**không** đi qua relay.
+**không** đi qua relay của nhóm.

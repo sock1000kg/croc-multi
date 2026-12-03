@@ -1,7 +1,7 @@
 # Phân công v2: đệm đĩa, nối lại, bỏ phòng chờ, chuyển sang croc 1-1
 
 Bốn người: **D, N, T, L**, giữ vùng thư mục như [`phan-cong.md`](phan-cong.md). Đọc cùng
-[`plan-v2.md`](plan-v2.md) (thiết kế, các quyết định D1–D22) và [`danh-doi.md`](danh-doi.md) (công thức,
+[`plan-v2.md`](plan-v2.md) (thiết kế, các quyết định D1–D25) và [`danh-doi.md`](danh-doi.md) (công thức,
 lý do).
 File này chia việc và chốt **cách cài đặt** để 4 người làm song song mà khi ghép không vỡ và code
 vẫn sạch. Chỗ nào file này và `plan-v2.md` khác nhau thì **file này đúng** (nó chi tiết hơn); sửa
@@ -274,12 +274,13 @@ type slot struct {
   // pickMove (D23): người chậm nhất ở hub, nếu Rate*1.5 < x/(direct+2) khi hub còn đang
   // nhận file (x/(direct+1) khi đã đủ) và Remaining/Rate >= 30 s. direct = số người đang 1-1.
   func pickMove(peers []HubPeer, x float64, direct int, uploadDone bool) (id uint16, ok bool)
-  // keepDirect (D25): false nếu path == "relay" hoặc directRate < 1.2*hubRateBefore.
-  func keepDirect(path string, directRate, hubRateBefore float64) bool
+  // keepDirect (D25): true khi directRate >= 1.05*hubRateBefore, bất kể đường đi.
+  // directRate: số byte trong 10 giây gần nhất của tệp trạng thái / 10.
+  func keepDirect(directRate, hubRateBefore float64) bool
   ```
 
   - Hằng số cố định: cửa sổ đo 10 giây, xét lại mỗi 10 giây, kiểm tra 15 giây sau khi chuyển, hệ
-    số 1.5 và 1.2, tối thiểu 30 giây còn lại.
+    số 1.5 và 1.05, tối thiểu 30 giây còn lại.
   - `x` (D24): tốc độ `Ingest` trong 10 giây gần nhất **khi chưa có croc con nào**; giữ nguyên từ
     lúc croc con đầu tiên chạy. Tải lên xong trước đó thì giữ số cuối. `uploadDone` khi
     `Ingest` = kích thước JOIN.
@@ -385,13 +386,16 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
 
 - `command` dựng lệnh (test so chuỗi được):
   - chương trình: `os.Executable()`, tức chính binary `croc` đang chạy;
-  - cờ toàn cục **trước** lệnh con: `--relay R --yes --quiet --no-update-check --ignore-stdin` (thiếu
+  - cờ toàn cục **trước** lệnh con: `--yes --quiet --no-update-check --ignore-stdin`, **không** có
+    `--relay` và `--transport`: croc con dùng relay công cộng của croc và `auto` (D20, quyết định
+    03/12; thứ tự LAN → tailcat đi thẳng → relay công cộng). Thiếu
     `--ignore-stdin` thì croc gửi coi stdin là pipe nếu nó không phải terminal, đọc stdin làm dữ liệu
-    và không bao giờ gửi file; đã thử 03/12), người nhận thêm
+    và không bao giờ gửi file (đã thử 03/12). Người nhận thêm
     `--overwrite --out DIR`;
   - người gửi: `send --exclude-file <exclusions nối bằng dấu phẩy> <paths...>` (bỏ
     `--exclude-file` khi danh sách rỗng);
-  - môi trường: `CROC_SECRET`, `CROC_PASS`, `CROC_CONFIG_DIR=<thư mục tạm rỗng>` (xóa khi con
+  - môi trường: `CROC_SECRET`, `CROC_CONFIG_DIR=<thư mục tạm rỗng>` (không đặt `CROC_PASS`: relay
+    công cộng dùng mật khẩu mặc định; xóa thư mục tạm khi con
     thoát), không đưa bí mật lên dòng lệnh; người gửi thêm
     `CROC_MULTI_STATUS_FILE=<thư mục tạm đó>/status.json`. `Send` đọc file mỗi giây (bỏ qua khi chưa
     có, đọc lỗi, hay nội dung không phải JSON hợp lệ: file được ghi đè tại chỗ nên có thể bắt gặp lúc

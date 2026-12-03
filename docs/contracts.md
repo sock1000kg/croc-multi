@@ -188,7 +188,7 @@ Người gửi gửi `session`, **mã hóa bằng khóa cặp** (`crypt.Encrypt(
 | `ready` | nhận → gửi | Đã kiểm tra thư mục đích, dung lượng, đường dẫn; sẵn sàng nhận. Thêm `{"rid":"<32 hex>","resume":[{"idx":i,"ok":bool,"gap":g}]}`: mã người nhận cố định qua các lần chạy (D5) và phần đã có của từng file (`gap` là bội của `ChunkSize`, hoặc bằng kích thước nếu đã ghi đủ mà chưa kiểm băm). Sau khi 1-1 hỏng: thêm `"reason":"direct-failed"` (D22). Sau lệnh `hub`: gửi lại `ready` không có `reason` |
 | `progress` | nhận → gửi | `{"bytes":m}`, gửi tối đa 2 lần/giây (để N hiện tiến độ từng người) |
 | `direct` | gửi → nhận | `{"secret":"<code croc 1-1>"}`: người gửi đã `STOP` người này và đã chạy croc 1-1; người nhận chạy `croc` với code đó (plan-v2 D20–D22) |
-| `hub` | gửi → nhận | `{}`: người gửi đã hủy croc 1-1 của người này (đi qua relay, hoặc không nhanh hơn hub; plan-v2 D25). Người nhận hủy tiến trình croc con, lưu tệp trạng thái, gửi lại `ready{rid, resume}`; người gửi `START(k)` từ điểm nối lại. Người đó ở hub tới hết lượt |
+| `hub` | gửi → nhận | `{}`: người gửi đã hủy croc 1-1 của người này (không nhanh hơn hub ít nhất 5%; plan-v2 D25). Người nhận hủy tiến trình croc con, lưu tệp trạng thái, gửi lại `ready{rid, resume}`; người gửi `START(k)` từ điểm nối lại. Người đó ở hub tới hết lượt |
 | `done` | nhận → gửi | `{"ok":true,"bytes":m,"token":"<doneToken>"}` khi xong và băm khớp. Người gửi chỉ tính là xong khi `token` đúng (`multisession.CheckDoneToken`), nếu không thì coi người đó lỗi |
 | `fail` | nhận → gửi | `{"reason":"hash-mismatch" \| "disk-full" \| "write-error" \| "..."}` |
 | `reject` | gửi → nhận | `{"reason":"auth" \| "refused" \| "locked" \| "busy"}` |
