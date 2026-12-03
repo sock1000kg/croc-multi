@@ -372,7 +372,7 @@ func TestStopThenStartAgain(t *testing.T) {
 	}
 }
 
-func TestSenderGetsStatsOnlyWithReceivers(t *testing.T) {
+func TestSenderGetsStatsFromTheStart(t *testing.T) {
 	cfg := defaultConfig(t)
 	cfg.StatsInterval = 30 * time.Millisecond
 	h := multihub.New(cfg)
@@ -380,33 +380,65 @@ func TestSenderGetsStatsOnlyWithReceivers(t *testing.T) {
 	sender := joinSender(t, h, room, 2)
 	data := encode(frame{typ: tData, from: senderID, payload: []byte("12345")}) // as stored and delivered
 	sender.send(frame{typ: tData, payload: []byte("12345")})
-	sender.expectNothing() // no receivers: no STATS
+
+	// No receivers yet: STATS still comes, with the upload counted (D24).
+	stats := sender.nextStats(func(s multiwire.Stats) bool { return s.Ingest == uint64(len(data)) })
+	if len(stats.Delivered) != 0 {
+		t.Fatalf("STATS %+v before anyone joined, want no receivers", stats)
+	}
 
 	r, id := joinReceiver(t, h, room)
-	sender.expect(tMemberJoined)
-	idle, idleID := joinReceiver(t, h, room)
-	sender.expect(tMemberJoined)
-	_ = idle
+	sender.expectSkippingStats(tMemberJoined)
+	_, idleID := joinReceiver(t, h, room)
+	sender.expectSkippingStats(tMemberJoined)
 	sender.start(id, 0)
 	r.expect(tData)
 
-	// Counters only grow, so wait for a report that includes the delivery.
+	stats = sender.nextStats(func(s multiwire.Stats) bool { return s.Delivered[id] == uint64(len(data)) })
+	if stats.Ingest != uint64(len(data)) || stats.Delivered[idleID] != 0 {
+		t.Fatalf("STATS %+v, want ingest %d and nothing for the unstarted receiver", stats, len(data))
+	}
+}
+
+// expectSkippingStats is expect for a sender that also gets STATS.
+func (c *client) expectSkippingStats(typ uint8) frame {
+	c.t.Helper()
+	timeout := time.After(wait)
+	for {
+		select {
+		case f, ok := <-c.frames:
+			if !ok {
+				c.t.Fatalf("connection closed while waiting for frame type %d", typ)
+			}
+			if f.typ == multiwire.TypeStats {
+				continue
+			}
+			if f.typ != typ {
+				c.t.Fatalf("got frame type %d (payload %x), want %d", f.typ, f.payload, typ)
+			}
+			return f
+		case <-timeout:
+			c.t.Fatalf("timed out waiting for frame type %d", typ)
+		}
+	}
+}
+
+// nextStats reads STATS until one satisfies ok. Counters only grow, so
+// earlier reports may not have caught up yet.
+func (c *client) nextStats(ok func(multiwire.Stats) bool) multiwire.Stats {
+	c.t.Helper()
 	deadline := time.After(wait)
 	for {
-		f := sender.expect(multiwire.TypeStats)
-		stats, err := multiwire.ParseStats(f.payload)
+		stats, err := multiwire.ParseStats(c.expect(multiwire.TypeStats).payload)
 		if err != nil {
-			t.Fatal(err)
+			c.t.Fatal(err)
 		}
-		if stats.Ingest != uint64(len(data)) || stats.Delivered[idleID] != 0 {
-			t.Fatalf("STATS %+v, want ingest %d and nothing for the unstarted receiver", stats, len(data))
-		}
-		if stats.Delivered[id] == uint64(len(data)) {
-			return
+		if ok(stats) {
+			return stats
 		}
 		select {
 		case <-deadline:
-			t.Fatalf("delivered never reached %d: %+v", len(data), stats)
+			c.t.Fatalf("no matching STATS; last %+v", stats)
 		default:
 		}
 	}

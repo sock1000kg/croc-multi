@@ -14,7 +14,8 @@ import (
 const DefaultStatsInterval = 2 * time.Second
 
 // sendStats reports r's counters to its sender every StatsInterval until stop
-// is closed. Rooms without receivers get no STATS: nothing to measure.
+// is closed, from the moment the room opens: before anyone joins, the ingest
+// counter alone is the sender's upload rate x (plan-v2 D24).
 func (hub *Hub) sendStats(r *room, stop <-chan struct{}) {
 	tick := time.NewTicker(hub.cfg.StatsInterval)
 	defer tick.Stop()
@@ -30,9 +31,6 @@ func (hub *Hub) sendStats(r *room, stop <-chan struct{}) {
 			stats.Delivered[id] = m.delivered.Load()
 		}
 		hub.mu.Unlock()
-		if len(stats.Delivered) == 0 {
-			continue
-		}
 		payload, err := multiwire.EncodeStats(stats) // fails only above 255 members; maxReceivers is a u8
 		if err != nil {
 			continue
