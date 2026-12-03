@@ -15,6 +15,7 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisession"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
@@ -183,7 +184,7 @@ func TestApproveInMemory(t *testing.T) {
 	}
 	t.Cleanup(func() { askApproval = orig })
 
-	hub := multihub.New(multihub.Config{MaxReceivers: 1})
+	hub := multihub.New(multihub.Config{MaxReceivers: 1, Spool: multispool.Config{Dir: t.TempDir()}})
 	const room = "multi:approve"
 	sender := func() *multisession.Link {
 		c, s := multihub.Pipe()

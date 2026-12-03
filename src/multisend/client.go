@@ -138,6 +138,11 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 				eventErr <- e
 				return
 			}
+			// Nothing reads STATS yet (route choice, V1d). Drop them here, or
+			// they would fill events during a long upload and stall the link.
+			if f.Type == multiwire.TypeStats {
+				continue
+			}
 			select {
 			case events <- f:
 			case <-ctx.Done():
@@ -189,6 +194,14 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 	// ordinary disconnect during the transfer.
 	lb.kickPending()
 	ready := lb.ready
+
+	// The hub streams its buffer only to receivers the sender STARTs. Until
+	// resume lands (V1c), everyone starts at the first record.
+	for id := range ready {
+		if err := link.Send(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(id, 0)}); err != nil {
+			return err
+		}
+	}
 
 	// "sending" starts the CLI's clock (phan-cong.md, "Định dạng chung"). It
 	// goes out before the watchers start, so any done/failed/left the CLI

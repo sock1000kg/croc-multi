@@ -1,7 +1,11 @@
 # cp vars.yaml.example vars.yaml  (gitignored)
 relay_password: "change-me"
 relay_ports: "9009,9010,9011,9012,9013"
-# Extra relay flags, e.g. "--multi-max-receivers 8" once the hub flags exist.
+# Multi-send disk buffers. /mnt is the B1s's 4 GiB temporary SSD (wiped when
+# the VM stops; the unit recreates the folder on every start).
+relay_spool_dir: "/mnt/croc-spool"
+relay_spool_max_gb: 3
+# Extra relay flags, e.g. "--multi-max-receivers 8".
 relay_extra_args: ""
 # Path of the linux/amd64 binary built by deploy/build.sh
 croc_binary: "{{ playbook_dir }}/../../../dist/croc-linux-amd64"

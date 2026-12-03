@@ -287,6 +287,12 @@ Người ở hub không nhận nhanh hơn tốc độ hub nhận vào ($\dfrac{x
 | Hub còn đang nhận | $\dfrac{y}{n-m} = \dfrac{x}{m+1}$ | $\dfrac{n x - y}{x + y}$ | $\dfrac{x + y}{n + 1}$ | $\dfrac{n}{n + 1}(x + y)$ |
 | Hub đã đủ file | $\dfrac{y}{n-m} = \dfrac{x}{m}$ | $\dfrac{n x}{x + y}$ | $\dfrac{x + y}{n}$ | $x + y$ |
 
+Cách giải (hub còn đang nhận): nhân chéo $y(m + 1) = x(n - m)$, tức $y m + y = n x - x m$, nên
+$m(x + y) = n x - y$ và $m^* = \dfrac{n x - y}{x + y}$. Thay vào: $m^* + 1 = \dfrac{x(n + 1)}{x + y}$,
+nên mỗi người được $\dfrac{x}{m^* + 1} = \dfrac{x + y}{n + 1}$. Khi hub đã đủ file: $y m = x(n - m)$,
+nên $m^* = \dfrac{n x}{x + y}$ và mỗi người được $\dfrac{x}{m^*} = \dfrac{x + y}{n}$. $m^*$ thường
+không nguyên: số người chuyển thật là số nguyên gần đó.
+
 Ở điểm cân bằng cả hai đường đều đầy: cả nhóm nhận gần $x + y$, hơn cả "tất cả ở hub" ($y$) lẫn
 "tất cả chuyển" ($x$). Khi $n x \le y$ thì $m^* \le 0$: relay đủ mạnh, không ai nên chuyển (trường
 hợp A).

@@ -80,7 +80,7 @@ func run(args []string) int {
 	fs.IntVar(&o.receivers, "receivers", 2, "number of well-behaved receivers")
 	fs.IntVar(&o.faulty, "faulty", 1, "number of misbehaving receivers")
 	fs.StringVar(&o.mode, "mode", modeStall, "how faulty receivers misbehave: stall, slow or silent")
-	fs.IntVar(&o.sizeMB, "size", 32, "MB of data the sender pushes; keep it well above the relay's --multi-queue-mb")
+	fs.IntVar(&o.sizeMB, "size", 32, "MB of data the sender pushes")
 	fs.IntVar(&o.slowRate, "slow-rate", 1024, "read speed in bytes/s for --mode slow")
 	fs.DurationVar(&o.timeout, "timeout", 3*time.Minute, "give up after this long")
 	fs.Usage = func() {
@@ -164,7 +164,7 @@ func scenario(o options) (bool, error) {
 		room, o.relay, o.sizeMB, o.receivers, o.faulty, o.mode)
 
 	// 1. The sender joins first; receivers that come earlier get no-sender.
-	sender, _, err := join(o, room, multiwire.RoleSender, byte(o.receivers+o.faulty))
+	sender, _, err := join(o, room, multiwire.RoleSender, byte(o.receivers+o.faulty), total)
 	if err != nil {
 		return false, fmt.Errorf("sender: %w", err)
 	}
@@ -173,7 +173,7 @@ func scenario(o options) (bool, error) {
 	// 2. Receivers join. Normal ones read in the background straight away.
 	var peers []*peer
 	for i := 0; i < o.receivers+o.faulty; i++ {
-		c, id, err := join(o, room, multiwire.RoleReceiver, 0)
+		c, id, err := join(o, room, multiwire.RoleReceiver, 0, 0)
 		if err != nil {
 			return false, fmt.Errorf("receiver %d: %w", i+1, err)
 		}
@@ -219,7 +219,15 @@ func scenario(o options) (bool, error) {
 		}
 	}()
 
-	// 4. Push the data. A stalled receiver blocks this until the hub drops it.
+	// 4. START every receiver at the first record (the hub streams its
+	//    buffer only to started receivers), then push the data. The hub
+	//    buffers it on disk, so a stalled receiver no longer blocks this; it is
+	//    dropped once its own writes stall.
+	for _, p := range peers {
+		if err := sender.Send(append(header(multiwire.TypeStart, 0), multiwire.StartPayload(p.id, 0)...)); err != nil {
+			return false, err
+		}
+	}
 	chunk := make([]byte, multiwire.ChunkSize)
 	_, _ = rand.Read(chunk)
 	frame := append(header(multiwire.TypeData, 0), chunk...)
@@ -282,13 +290,16 @@ func scenario(o options) (bool, error) {
 
 // join does the relay handshake into room, sends a hub JOIN and waits for the
 // JOIN_ACK. It returns the connection and the member ID the hub assigned.
-func join(o options, room string, role multiwire.Role, maxReceivers byte) (*comm.Comm, uint16, error) {
+func join(o options, room string, role multiwire.Role, maxReceivers byte, total int64) (*comm.Comm, uint16, error) {
 	c, _, _, err := tcp.ConnectToTCPServer(o.relay, o.pass, room)
 	if err != nil {
 		return nil, 0, err
 	}
-	// JOIN payload: version u8 | role u8 | maxReceivers u8
-	if err := c.Send(append(header(multiwire.TypeJoin, 0), multiwire.Version, byte(role), maxReceivers)); err != nil {
+	payload := multiwire.JoinReceiverPayload()
+	if role == multiwire.RoleSender {
+		payload = multiwire.JoinSenderPayload(maxReceivers, total)
+	}
+	if err := c.Send(append(header(multiwire.TypeJoin, 0), payload...)); err != nil {
 		c.Close()
 		return nil, 0, err
 	}

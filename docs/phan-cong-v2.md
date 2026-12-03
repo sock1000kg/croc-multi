@@ -172,10 +172,15 @@ func (s *Spool) Close() error                             // đánh thức mọi
 
 - Lưu **nguyên khung DATA đã mã hóa** (cả 6 byte đầu khung) để bộ ghi của hub gửi thẳng, không
   encode lại.
-- Tên file là băm của tên phòng (`<sha256(room)[:16]>.spool`), không bao giờ là tên phòng.
+- Tên file: `<hex(sha256(room)[:8])>-<8 ký tự hex ngẫu nhiên>.spool`, không bao giờ là tên phòng.
+  Phần ngẫu nhiên để hai spool của cùng một phòng (cái cũ đang đóng, cái mới đang mở) không đụng nhau.
 - Giữ chỗ theo `total × 1.01 + 1 MiB`: phần dư là nonce/tag/đầu khung (~0,12 %).
-- Ghi dồn bằng `bufio.Writer` cỡ 1 MiB và flush trước khi báo cho Reader; Reader đọc bằng
+- Ghi thẳng bằng `WriteAt`, **không** dùng `bufio`: bộ đệm sẽ giữ bản ghi lại khi người gửi chậm,
+  người nhận phải chờ đầy 1 MiB. Bản ghi đọc được ngay khi `Append` trả về. Reader đọc bằng
   `ReadAt` trên file riêng mở chế độ chỉ đọc (an toàn khi đọc song song).
+- Giữ chỗ trên đĩa tính cả phần các spool đang mở đã giữ mà chưa ghi, để hai phòng lớn không cùng
+  qua được bước kiểm tra rồi làm đầy đĩa.
+- `Append` quá phần đã giữ chỗ trả `ErrRoomTooLarge` (người gửi nói sai `totalSize`).
 - Báo có dữ liệu mới: một `chan struct{}` bị đóng rồi thay mới mỗi lần `Append`, dưới `RWMutex`.
   Không dùng `sync.Cond` (không chờ được cùng `ctx`).
 - Dung lượng trống: `diskusage.NewDiskUsage(dir).Available()`, kiểm tra trong `Open`.
@@ -202,10 +207,12 @@ func (s *Spool) Close() error                             // đánh thức mọi
   đo $x$ trước khi ai vào).
 - `serveSender` thoát → `spool.Close()` **trước** khi báo `sender-gone`, để không ai đọc tiếp.
 - Cờ relay: bỏ `--multi-queue-mb`; thêm `--multi-spool-dir`, `--multi-spool-max-gb`,
-  `--multi-room-max-gb`, `--multi-spool-min-free-mb`; đổi `Usage` của `--multi-stall-timeout`.
-  `tcp.Server` nhận `*multispool.Manager` qua option có sẵn ở `src/tcp/options.go:162`.
-- Deploy: `relay_extra_args` thêm `--multi-spool-dir /mnt/croc-spool`; playbook tạo thư mục đó
-  (chủ `croc-relay`) mỗi lần khởi động, vì `/mnt` bị xóa khi VM dừng.
+  `--multi-room-max-gb` (số nguyên GiB: `internal/cli` không có cờ số thực),
+  `--multi-spool-min-free-mb`; đổi `Usage` của `--multi-stall-timeout`. Hub nhận
+  `multispool.Config` trong `multihub.Config.Spool`, qua `tcp.WithMultiHub` có sẵn.
+- Deploy: biến `relay_spool_dir` (mặc định `/mnt/croc-spool`) và `relay_spool_max_gb` (3) trong
+  unit systemd. `ExecStartPre=+install -d ...` tạo thư mục mỗi lần khởi động (vì `/mnt` bị xóa
+  khi VM dừng), `ReadWritePaths` cho phép ghi dù `ProtectSystem=strict`.
 - `tools/faultinject`: chế độ `stall` vẫn dùng được, giờ chỉ người đó bị loại.
 - Kiểm chứng: người nhận không đọc không làm chậm người khác; `START(k)` phát từ bản ghi k;
   `STOP` rồi `START(k2)`; người vào sau khi có DATA vẫn vào được; người gửi thoát thì file spool biến
@@ -376,7 +383,9 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
 
 - `command` dựng lệnh (test so chuỗi được):
   - chương trình: `os.Executable()`, tức chính binary `croc` đang chạy;
-  - cờ toàn cục **trước** lệnh con: `--relay R --yes --quiet --no-update-check`, người nhận thêm
+  - cờ toàn cục **trước** lệnh con: `--relay R --yes --quiet --no-update-check --ignore-stdin` (thiếu
+    `--ignore-stdin` thì croc gửi coi stdin là pipe nếu nó không phải terminal, đọc stdin làm dữ liệu
+    và không bao giờ gửi file; đã thử 03/12), người nhận thêm
     `--overwrite --out DIR`;
   - người gửi: `send --exclude-file <exclusions nối bằng dấu phẩy> <paths...>` (bỏ
     `--exclude-file` khi danh sách rỗng);

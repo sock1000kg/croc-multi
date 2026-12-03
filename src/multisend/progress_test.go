@@ -13,13 +13,14 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisession"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
 // memoryRoom is an in-memory hub room plus a helper to join it.
 func memoryRoom(t *testing.T, ctx context.Context, maxReceivers int) func(multiwire.Role) (*multisession.Link, error) {
 	t.Helper()
-	hub := multihub.New(multihub.Config{MaxReceivers: maxReceivers, QueueBytes: 8 << 20, StallTimeout: time.Second})
+	hub := multihub.New(multihub.Config{MaxReceivers: maxReceivers, StallTimeout: time.Second, Spool: multispool.Config{Dir: t.TempDir()}})
 	return func(role multiwire.Role) (*multisession.Link, error) {
 		c, s := multihub.Pipe()
 		go hub.Serve("multi:test", s)
