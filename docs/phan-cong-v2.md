@@ -344,13 +344,17 @@ type slot struct {
   báo D16; dữ liệu sai (giải mã hỏng, sai băm) → xóa đúng file đó.
 - Luồng `Receive`: Dial → `JoinSession` → đọc/tạo tệp trạng thái → `New` → gửi `ready` (kèm
   `ReceiverID`, `Resume`) → vòng lặp nhận `DATA` **và** `DIRECT`. `ReceiveStream` vẫn là lõi,
-  nhưng `Stream` thêm `ReceiveControl(ctx) (multiwire.Control, error)`; vòng lặp chạy hai nguồn
-  bằng một goroutine đọc control đẩy vào channel.
+  nhưng có thêm giao diện `ControlStream` (= `Stream` + `ReceiveControl(ctx) (multiwire.Control,
+  error)`); `Stream` giữ nguyên để test của `multisend` không phải sửa, stream không có
+  `ReceiveControl` thì không bao giờ rời hub. Vòng lặp chạy hai goroutine đọc (DATA và control)
+  đẩy vào channel; DATA tới trong lúc croc 1-1 chạy là gửi trước khi chuyển, bị bỏ.
 - `progress`: số byte gồm cả phần đã có từ lần trước, để % của người gửi đúng.
 - Đồng hồ người nhận: từ `DATA` đầu tiên **của lần chạy này**; dòng `bench:` thêm `resumed=<byte>`.
 - **V1f, lệnh `direct`:**
   - ngừng đọc DATA, lưu tệp trạng thái, đóng `Receiver` với `keepPartial`;
-  - gọi `multidirect.Receive(ctx, …)` (tiến trình con với `--out`, không `chdir`). `ctx` bị hủy
+  - gọi `multidirect.Receive(ctx, …)` (tiến trình con với `--out`, không `chdir`), qua
+    `ReceiveOptions.Direct` (kiểu `multirecv.DirectFunc`; CLI gắn `multidirect.Receive` khi V1g
+    ghép, `nil` thì `direct` trả ngay `ready{direct-failed}`). Thử lại 3 lần nằm ở `multirecv`. `ctx` bị hủy
     khi hub báo `sender-gone`, khi mất kết nối hub, hay khi Ctrl+C (D22): giữ file dở và tệp trạng
     thái, in thông báo D16;
   - mã thoát 0 thì đánh dấu mọi file `verified` (D9) và gửi `done{token}` qua hub.

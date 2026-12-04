@@ -118,3 +118,45 @@ func firstGap(ranges []int64, size int64) int64 {
 	gap := ranges[1] / multiwire.ChunkSize * multiwire.ChunkSize
 	return min(max(gap, 0), size)
 }
+
+// markVerified records, after croc 1-1 exited 0, that every file of the
+// session is complete: croc checked each file's hash itself (D9). It rewrites
+// the sidecar rather than reopening a Receiver, which would re-scan every
+// file for zero chunks.
+func markVerified(outDir string, session Session) error {
+	return withSidecar(outDir, session, func(root *receivefs.Root, sc *sidecar, files []FileEntry) error {
+		sc.Files = sc.Files[:0]
+		for _, f := range files {
+			sc.Files = append(sc.Files, sidecarFile{Path: f.Path, Size: f.Size, Verified: true})
+		}
+		return saveSidecar(root, sc)
+	})
+}
+
+// removeSidecar deletes the sidecar once "done" has been sent.
+func removeSidecar(outDir string, session Session) error {
+	return withSidecar(outDir, session, func(root *receivefs.Root, sc *sidecar, _ []FileEntry) error {
+		return root.Remove(sidecarName(sc.ManifestID))
+	})
+}
+
+// withSidecar runs fn on the session's sidecar, which must exist.
+func withSidecar(outDir string, session Session, fn func(*receivefs.Root, *sidecar, []FileEntry) error) error {
+	files, _, err := cleanManifest(session)
+	if err != nil {
+		return err
+	}
+	root, err := receivefs.OpenRoot(outDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	sc, err := loadSidecar(root, manifestID(files))
+	if err != nil {
+		return err
+	}
+	if sc == nil {
+		return errors.New("resume state file is missing")
+	}
+	return fn(root, sc, files)
+}

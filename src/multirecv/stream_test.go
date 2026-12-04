@@ -104,7 +104,7 @@ func TestReceiveStreamControls(t *testing.T) {
 		}
 		rid := s.controls[0].ReceiverID
 		s = &testStream{data: [][]byte{encrypt(end), encrypt([]byte{3})}}
-		stats, err := receiveStream(context.Background(), s, dir, session, nil)
+		stats, err := receiveStream(context.Background(), s, dir, session, nil, receiveConfig{})
 		if err != nil {
 			t.Fatal(err)
 		}
