@@ -74,41 +74,12 @@ type Receiver struct {
 // files, writes the sidecar, and returns a Receiver writing under outDir.
 // Any other existing destination file is an error.
 func New(outDir string, session Session, progress func(int64, int64)) (*Receiver, error) {
-	if len(session.DataKey) != 32 || session.ChunkSize != multiwire.ChunkSize || session.TotalSize < 0 {
-		return nil, errors.New("invalid session parameters")
-	}
-	entries := make([]receivefs.Entry, 0, len(session.Files)+len(session.EmptyDirs))
-	ids := map[int]bool{}
-	var total int64
-	for _, f := range session.Files {
-		if f.Idx < 0 || f.Idx > 65535 || ids[f.Idx] || f.Size < 0 || f.Size > session.TotalSize-total {
-			return nil, errors.New("invalid file manifest")
-		}
-		ids[f.Idx] = true
-		total += f.Size
-		entries = append(entries, receivefs.Entry{Path: f.Path, Kind: receivefs.KindFile})
-	}
-	if total != session.TotalSize {
-		return nil, errors.New("invalid total size")
-	}
-	for _, d := range session.EmptyDirs {
-		entries = append(entries, receivefs.Entry{Path: d, Kind: receivefs.KindDirectory})
-	}
-	clean, err := receivefs.ValidateEntries(entries)
+	files, dirs, err := cleanManifest(session)
 	if err != nil {
 		return nil, err
 	}
-	files := make([]FileEntry, len(session.Files))
-	for i, f := range session.Files {
-		f.Path = clean[i].Path
-		files[i] = f
-	}
 	id := manifestID(files)
-	for _, f := range files {
-		if strings.EqualFold(f.Path, sidecarName(id)) {
-			return nil, fmt.Errorf("file name reserved for the resume state: %s", f.Path)
-		}
-	}
+	total := session.TotalSize
 	aead, err := crypt.NewAESGCM(session.DataKey)
 	if err != nil {
 		return nil, err
@@ -167,7 +138,7 @@ func New(outDir string, session Session, progress func(int64, int64)) (*Receiver
 		r.order = append(r.order, state)
 	}
 	r.received = r.resumed
-	for _, d := range clean[len(files):] {
+	for _, d := range dirs {
 		if err = root.MkdirAll(d.Path, 0700); err != nil {
 			return fail(err)
 		}
@@ -185,6 +156,47 @@ func New(outDir string, session Session, progress func(int64, int64)) (*Receiver
 		}
 	}
 	return r, nil
+}
+
+// cleanManifest checks the session and returns its files with paths cleaned
+// by receivefs.ValidateEntries, and its empty directories.
+func cleanManifest(session Session) ([]FileEntry, []receivefs.Entry, error) {
+	if len(session.DataKey) != 32 || session.ChunkSize != multiwire.ChunkSize || session.TotalSize < 0 {
+		return nil, nil, errors.New("invalid session parameters")
+	}
+	entries := make([]receivefs.Entry, 0, len(session.Files)+len(session.EmptyDirs))
+	ids := map[int]bool{}
+	var total int64
+	for _, f := range session.Files {
+		if f.Idx < 0 || f.Idx > 65535 || ids[f.Idx] || f.Size < 0 || f.Size > session.TotalSize-total {
+			return nil, nil, errors.New("invalid file manifest")
+		}
+		ids[f.Idx] = true
+		total += f.Size
+		entries = append(entries, receivefs.Entry{Path: f.Path, Kind: receivefs.KindFile})
+	}
+	if total != session.TotalSize {
+		return nil, nil, errors.New("invalid total size")
+	}
+	for _, d := range session.EmptyDirs {
+		entries = append(entries, receivefs.Entry{Path: d, Kind: receivefs.KindDirectory})
+	}
+	clean, err := receivefs.ValidateEntries(entries)
+	if err != nil {
+		return nil, nil, err
+	}
+	files := make([]FileEntry, len(session.Files))
+	for i, f := range session.Files {
+		f.Path = clean[i].Path
+		files[i] = f
+	}
+	id := manifestID(files)
+	for _, f := range files {
+		if strings.EqualFold(f.Path, sidecarName(id)) {
+			return nil, nil, fmt.Errorf("file name reserved for the resume state: %s", f.Path)
+		}
+	}
+	return files, clean[len(files):], nil
 }
 
 // ReceiverID is this receiver's slot identity, kept across runs (D5).

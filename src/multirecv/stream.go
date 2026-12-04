@@ -18,15 +18,31 @@ type Stream interface {
 	SendControl(context.Context, []byte) error
 }
 
+// ControlStream is a Stream that also delivers the sender's control messages
+// (direct, hub). A Stream without it never leaves the hub route; this keeps
+// the test streams of other packages working unchanged.
+type ControlStream interface {
+	Stream
+	ReceiveControl(context.Context) (multiwire.Control, error)
+}
+
 // Stats is the timing of one received session (phan-cong.md, "Định dạng
 // chung"): the clock starts at the first DATA frame of this run and stops
 // once all-end has been accepted (every hash matched), just before "done" is
 // sent. On failure it stops at the error.
 type Stats struct {
-	Bytes   int64         // plaintext file bytes written in this run
+	Bytes   int64         // file bytes received in this run (either route)
 	Resumed int64         // bytes already on disk from an earlier run
 	Elapsed time.Duration // 0 if no DATA arrived
+	Direct  bool          // finished over croc 1-1
 	kept    bool          // partial files and sidecar kept: re-running resumes
+}
+
+// receiveConfig is what Receive adds to ReceiveStream: the 1-1 route.
+type receiveConfig struct {
+	direct     DirectFunc    // nil: a "direct" goes straight back to the hub
+	retryDelay time.Duration // between croc 1-1 attempts; 0 = directRetryDelay
+	status     func(string)  // optional; one line per route change
 }
 
 // ReceiveStream receives an already authenticated session. The stream adapter
@@ -38,12 +54,32 @@ type Stats struct {
 // is returned; the partial files and the sidecar are kept so the same command
 // resumes, except a file whose data turned out wrong, which is deleted.
 func ReceiveStream(ctx context.Context, stream Stream, outDir string, session Session, progress func(int64, int64)) error {
-	_, err := receiveStream(ctx, stream, outDir, session, progress)
+	_, err := receiveStream(ctx, stream, outDir, session, progress, receiveConfig{})
 	return err
 }
 
-// receiveStream is ReceiveStream that also reports the timing.
-func receiveStream(ctx context.Context, stream Stream, outDir string, session Session, progress func(int64, int64)) (stats Stats, result error) {
+// dataResult is one ReceiveData result, passed from the reading goroutine.
+type dataResult struct {
+	payload []byte
+	err     error
+}
+
+// receiveStream is ReceiveStream that also reports the timing and runs the
+// croc 1-1 route when the sender asks for it (V1f).
+//
+// Two goroutines read the stream, one for DATA and one for control
+// messages, so that a "direct" or "hub" is seen while no DATA flows (the hub
+// STOPs a receiver before it is moved). DATA that arrives while croc 1-1 runs
+// was sent before the switch and is dropped: after going back, the sender
+// STARTs from the resume points in the new "ready".
+func receiveStream(ctx context.Context, stream Stream, outDir string, session Session, progress func(int64, int64), cfg receiveConfig) (stats Stats, result error) {
+	if cfg.retryDelay == 0 {
+		cfg.retryDelay = directRetryDelay
+	}
+	status := cfg.status
+	if status == nil {
+		status = func(string) {}
+	}
 	var started time.Time
 	stop := func() {
 		if !started.IsZero() && stats.Elapsed == 0 {
@@ -63,56 +99,171 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 		return stats, err
 	}
 	stats.Resumed, stats.kept = receiver.resumed, true
+	written := receiver.resumed // on disk; kept up to date while the receiver is closed
+	var child *directRun        // non-nil while croc 1-1 runs
+	finished := false           // sidecar deleted after "done"
 	defer func() {
+		child.stop()
 		stop()
-		stats.Bytes = max(receiver.received-receiver.resumed, 0)
-		stats.kept = !receiver.finished
-		result = errors.Join(result, receiver.Close(true))
+		if receiver != nil {
+			written = receiver.received
+			result = errors.Join(result, receiver.Close(true))
+		}
+		stats.Bytes = max(written-stats.Resumed, 0)
+		stats.kept = !finished
 	}()
-	ready := multiwire.Control{Type: multiwire.ControlReady, ReceiverID: receiver.ReceiverID(), Resume: receiver.Resume()}
-	if err = send(ready); err != nil {
-		return stats, fmt.Errorf("send ready: %w", err)
+	ready := func(reason string) error {
+		message := multiwire.Control{Type: multiwire.ControlReady, ReceiverID: receiver.ReceiverID(), Resume: receiver.Resume(), Reason: reason}
+		if err := send(message); err != nil {
+			return fmt.Errorf("send ready: %w", err)
+		}
+		return nil
+	}
+	if err = ready(""); err != nil {
+		return stats, err
 	}
 	if progress != nil && receiver.resumed > 0 {
 		progress(receiver.received, receiver.total)
 	}
+
+	loopCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	dataCh := make(chan dataResult)
+	go func() {
+		for {
+			payload, err := stream.ReceiveData(loopCtx)
+			select {
+			case dataCh <- dataResult{payload, err}:
+			case <-loopCtx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	var controlCh chan multiwire.Control // nil (never ready) without a ControlStream
+	if cs, ok := stream.(ControlStream); ok {
+		controlCh = make(chan multiwire.Control)
+		go func() {
+			for {
+				message, err := cs.ReceiveControl(loopCtx)
+				if err != nil {
+					return // the link is gone; the DATA reader reports why
+				}
+				select {
+				case controlCh <- message:
+				case <-loopCtx.Done():
+					return
+				}
+			}
+		}()
+	}
+
+	// toHub reopens the Receiver from the files on disk and the sidecar and
+	// asks the sender to START it again (D22 direct-failed, D25 "hub").
+	toHub := func(reason string) error {
+		receiver, err = New(outDir, session, progress)
+		if err != nil {
+			_ = send(multiwire.Control{Type: multiwire.ControlFail, Reason: "write-error"})
+			return err
+		}
+		written = receiver.received
+		status("Quay lại nhận qua relay")
+		return ready(reason)
+	}
+	var childDone <-chan struct{} // child.done while croc 1-1 runs
 	lastProgress := time.Time{}
 	for {
-		if err = ctx.Err(); err != nil {
-			return stats, err
-		}
-		payload, err := stream.ReceiveData(ctx)
-		if err != nil {
-			return stats, fmt.Errorf("receive data: %w", err)
-		}
-		if started.IsZero() {
-			started = time.Now()
-		}
-		before := receiver.received
-		done, err := receiver.Accept(payload)
-		if err != nil {
-			reason := "write-error"
-			if errors.Is(err, ErrHashMismatch) {
-				reason = "hash-mismatch"
+		select {
+		case <-ctx.Done():
+			return stats, ctx.Err()
+
+		case d := <-dataCh:
+			if d.err != nil {
+				return stats, fmt.Errorf("receive data: %w", d.err)
 			}
-			_ = send(multiwire.Control{Type: multiwire.ControlFail, Reason: reason})
-			return stats, err
-		}
-		if done {
+			if receiver == nil {
+				continue // sent before the switch to croc 1-1
+			}
+			if started.IsZero() {
+				started = time.Now()
+			}
+			before := receiver.received
+			done, err := receiver.Accept(d.payload)
+			if err != nil {
+				reason := "write-error"
+				if errors.Is(err, ErrHashMismatch) {
+					reason = "hash-mismatch"
+				}
+				_ = send(multiwire.Control{Type: multiwire.ControlFail, Reason: reason})
+				return stats, err
+			}
+			if done {
+				stop()
+				ok, total := true, receiver.received
+				if err = send(multiwire.Control{Type: multiwire.ControlDone, OK: &ok, Bytes: &total, Token: session.DoneToken}); err != nil {
+					return stats, fmt.Errorf("send done: %w", err)
+				}
+				err = receiver.finish()
+				finished = err == nil
+				return stats, err
+			}
+			// Bytes include what an earlier run wrote, so the sender's % is right.
+			if receiver.received != before && time.Since(lastProgress) >= 500*time.Millisecond {
+				total := receiver.received
+				if err = send(multiwire.Control{Type: multiwire.ControlProgress, Bytes: &total}); err != nil {
+					return stats, fmt.Errorf("send progress: %w", err)
+				}
+				lastProgress = time.Now()
+			}
+
+		case c := <-controlCh:
+			switch {
+			case c.Type == multiwire.ControlDirect && receiver != nil && c.Secret != "":
+				// Stop taking DATA, save the sidecar, hand the files to croc.
+				written = receiver.received
+				err = receiver.Close(true)
+				receiver = nil
+				if err != nil {
+					return stats, err
+				}
+				if started.IsZero() {
+					started = time.Now()
+				}
+				status("Chuyển sang nhận qua croc 1-1")
+				child = startDirect(loopCtx, cfg.direct, c.Secret, outDir, directRetries, cfg.retryDelay)
+				childDone = child.done
+			case c.Type == controlHub && receiver == nil:
+				child.stop()
+				child, childDone = nil, nil
+				if err = toHub(""); err != nil {
+					return stats, err
+				}
+			}
+
+		case <-childDone:
+			childErr := child.err
+			child, childDone = nil, nil
+			if childErr != nil {
+				if err = toHub(multiwire.ReasonDirectFailed); err != nil {
+					return stats, err
+				}
+				continue
+			}
+			// croc 1-1 checked every hash itself (D9).
 			stop()
-			ok, total := true, receiver.received
+			if err = markVerified(outDir, session); err != nil {
+				return stats, err
+			}
+			written, stats.Direct = session.TotalSize, true
+			ok, total := true, session.TotalSize
 			if err = send(multiwire.Control{Type: multiwire.ControlDone, OK: &ok, Bytes: &total, Token: session.DoneToken}); err != nil {
 				return stats, fmt.Errorf("send done: %w", err)
 			}
-			return stats, receiver.finish()
-		}
-		// Bytes include what an earlier run wrote, so the sender's % is right.
-		if receiver.received != before && time.Since(lastProgress) >= 500*time.Millisecond {
-			total := receiver.received
-			if err = send(multiwire.Control{Type: multiwire.ControlProgress, Bytes: &total}); err != nil {
-				return stats, fmt.Errorf("send progress: %w", err)
-			}
-			lastProgress = time.Now()
+			err = removeSidecar(outDir, session)
+			finished = err == nil
+			return stats, err
 		}
 	}
 }

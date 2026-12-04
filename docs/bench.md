@@ -20,6 +20,9 @@ Cách tính:
 - croc 1-1 không in dòng `bench:`, nên lấy `real` của `time` ở người nhận:
   `Mbit/s = 314 572 800 × 8 / giây / 10⁶`. Số này tính cả 1–2 s bắt tay với relay.
 - multi-send lấy từ dòng `bench:`: đồng hồ bắt đầu khi tải lên bắt đầu (không tính phòng chờ).
+- Từ v2, dòng `bench: role=recv` có thêm `resumed=`: số byte đã có trên đĩa từ lần chạy trước.
+  `bytes`, `seconds` và `mbps` chỉ tính lần chạy này, nên khi so tốc độ chỉ dùng lượt có
+  `resumed=0`.
 
 ## 1. croc 1-1 (bản gốc)
 

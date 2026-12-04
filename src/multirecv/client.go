@@ -2,6 +2,7 @@ package multirecv
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,6 +29,10 @@ type ReceiveOptions struct {
 	Progress                       func(bytes, total int64) // optional; called after each written chunk
 	Status                         func(msg string)         // optional; one status line each (incl. "bench:")
 	Joined                         func(Session)            // optional; manifest known, before any DATA
+	// Direct runs croc 1-1 when the sender moves this receiver off the hub
+	// (V1f); the CLI passes multidirect.Receive. nil: such a move fails at
+	// once and the receiver stays on the hub.
+	Direct DirectFunc
 }
 
 // sessionStream adapts a joined multisession.Link to the Stream interface
@@ -49,6 +54,24 @@ func (s sessionStream) ReceiveData(ctx context.Context) ([]byte, error) {
 		return nil, multiwire.ParseError(f.Payload)
 	default:
 		return nil, fmt.Errorf("unexpected hub frame type %d", f.Type)
+	}
+}
+
+// ReceiveControl returns the next control message from the sender (direct,
+// hub). A DIRECT that is not a control message is skipped.
+func (s sessionStream) ReceiveControl(ctx context.Context) (multiwire.Control, error) {
+	for {
+		f, err := s.link.RecvPeer(ctx, multiwire.SenderID)
+		if err != nil {
+			return multiwire.Control{}, err
+		}
+		if f.Type != multiwire.TypeDirect {
+			continue
+		}
+		var c multiwire.Control
+		if json.Unmarshal(f.Payload, &c) == nil && c.Type != "" {
+			return c, nil
+		}
 	}
 }
 
@@ -109,7 +132,7 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	if opts.Joined != nil {
 		opts.Joined(session)
 	}
-	stats, err := receiveStream(ctx, sessionStream{link}, opts.OutDir, session, opts.Progress)
+	stats, err := receiveStream(ctx, sessionStream{link}, opts.OutDir, session, opts.Progress, receiveConfig{direct: opts.Direct, status: status})
 	if err != nil {
 		status(benchLine(name, stats, "failed"))
 		if stats.kept {
@@ -119,6 +142,9 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	}
 	if stats.Resumed > 0 {
 		status("Nối tiếp: đã có sẵn " + formatBytes(stats.Resumed) + " từ lần trước")
+	}
+	if stats.Direct {
+		status("Đã nhận xong qua croc 1-1")
 	}
 	status(fmt.Sprintf("Đã nhận %s trong %.2f s (%.1f Mbit/s)", formatBytes(stats.Bytes), stats.Elapsed.Seconds(), mbps(stats)))
 	for _, f := range session.Files {

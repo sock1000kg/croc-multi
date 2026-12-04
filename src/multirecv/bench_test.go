@@ -26,13 +26,13 @@ func TestReceiveStreamStats(t *testing.T) {
 	}
 	session := Session{DataKey: key, ChunkSize: multiwire.ChunkSize, Files: []FileEntry{{Path: "file", Size: int64(len(data))}}, TotalSize: int64(len(data))}
 	s := &testStream{data: [][]byte{enc(chunk), enc(append([]byte{2, 0, 0}, sum[:]...)), enc([]byte{3})}}
-	stats, err := receiveStream(context.Background(), s, t.TempDir(), session, nil)
+	stats, err := receiveStream(context.Background(), s, t.TempDir(), session, nil, receiveConfig{})
 	if err != nil || stats.Bytes != int64(len(data)) || stats.Elapsed <= 0 {
 		t.Fatalf("stats %+v: %v", stats, err)
 	}
 
 	// No DATA at all: nothing timed.
-	stats, err = receiveStream(context.Background(), &testStream{}, t.TempDir(), session, nil)
+	stats, err = receiveStream(context.Background(), &testStream{}, t.TempDir(), session, nil, receiveConfig{})
 	if err == nil || stats.Bytes != 0 || stats.Elapsed != 0 {
 		t.Fatalf("empty stream: %+v %v", stats, err)
 	}

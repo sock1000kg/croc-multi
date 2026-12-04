@@ -110,7 +110,39 @@ Mỗi người nhận một dòng trong `docs/multi-e2e-test.md`, số lấy t�
 Kèm cho mỗi lượt: dòng `bench: role=send` của người gửi (có `uploaded` và `ratio`, phải ≈ 1.00)
 và ảnh Network Out / CPU của VM.
 
-## 7. Dọn dẹp (D)
+## 7. Thử v2 trên một máy (L dẫn, `phan-cong-v2.md` mục 4)
+
+Bảng 9 bài và điều kiện đạt ở `phan-cong-v2.md` mục 4; phần này là cách chạy và cách đọc kết quả
+phía người nhận. Mục 5 bài 1 và 3 ở trên là thiết kế v1 (xóa file dở, `room-locked`); v2 thay bằng
+bài 2, 5, 7 dưới đây.
+
+```bash
+croc relay --ports 9109,9110,9111,9112,9113 --multi-spool-dir /tmp/croc-spool
+head -c 300M /dev/urandom > 300m.bin
+croc --relay 127.0.0.1:9109 send --receivers 3 300m.bin
+croc --relay 127.0.0.1:9109 --name A --out ~/nhan-A --multi <CODE> 2> A.log
+```
+
+Người nhận, cái cần nhìn:
+
+- Trong `--out` có `.croc-multi-<16 ký tự hex>.json` (tệp trạng thái) khi đang nhận hoặc bị ngắt;
+  nó mất sau khi nhận xong. File đang nhận dở có **đủ kích thước** ngay từ đầu (giống croc 1-1),
+  phần chưa nhận là byte 0.
+- Bị ngắt (Ctrl+C, mất mạng, người gửi thoát): file dở và tệp trạng thái được giữ; người nhận in
+  "chạy lại đúng lệnh này để nhận tiếp" (người gửi thoát thì in "Người gửi đã rời; ...").
+- Chạy lại **đúng lệnh cũ, cùng `--out`**: in "Nối tiếp: đã có sẵn X", và dòng `bench:` có
+  `resumed=` ≈ phần đã có; `bytes` chỉ là phần tải thêm. `sha256sum` vẫn phải khớp.
+- File lạ trùng tên trong `--out` (không do lần chạy trước tạo) vẫn bị từ chối "destination
+  already exists".
+- Bài 3, 4 (`--route direct`): người nhận in "Chuyển sang nhận qua croc 1-1" rồi "Đã nhận xong qua
+  croc 1-1". croc 1-1 hỏng 4 lần liền (lần đầu + 3 lần thử lại, cách 2 giây) thì in "Quay lại nhận
+  qua relay" và nhận tiếp qua hub từ file dở.
+
+Bài cần phần của ai (tới 04/12): bài 5 chạy được ngay (người gửi khởi động lại; đã thử 300 MiB,
+`resumed=` khớp phần trên đĩa); bài 1, 2, 7, 8 cần V1c (N: bỏ phòng chờ); bài 3, 4 cần V1g (T:
+`multidirect`) và V1d; bài 6, 9 cần V1b (đã ghép).
+
+## 8. Dọn dẹp (D)
 
 1. Chép kết quả và ảnh biểu đồ vào `docs/multi-e2e-test.md` **trước**.
 2. Rồi mới `cd deploy/terraform && terraform destroy` để tiết kiệm tín dụng.
