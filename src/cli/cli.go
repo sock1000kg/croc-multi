@@ -47,7 +47,8 @@ func RunContext(ctx context.Context) (err error) {
 	runtime.GOMAXPROCS(runtime.NumCPU())
 
 	err = newApp().RunContext(ctx, os.Args)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	// An interrupted multi-send is incomplete and must exit with status 1 (D3).
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, errMultiSendInterrupted) {
 		return ctxErr
 	}
 	return err
