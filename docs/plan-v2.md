@@ -49,7 +49,7 @@ The project is still in development and has no existing clients, so the wire pro
 
 - Sidecar JSON:
   - `{receiverID, manifestID, files: [{path, size, verified}]}`;
-  - written atomically (temp file then rename) about every 8 MB and on exit;
+  - written atomically (temp file then rename) when it changes (start, a file verified or dropped) and on exit;
   - deleted after `done`.
 - Only files listed in the sidecar are adopted. An unrelated file with the same name still fails with "destination already exists" (`multirecv.New`, `src/multirecv/receive.go:102`).
 - `resumePoints()`: for each file in manifest order, it reports `verified`, or `firstGap` from `utils.MissingChunks` (`src/utils/utils.go:443`), rounded down to `multiwire.ChunkSize`.

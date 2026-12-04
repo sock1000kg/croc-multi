@@ -2,6 +2,7 @@ package multirecv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -111,7 +112,13 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	stats, err := receiveStream(ctx, sessionStream{link}, opts.OutDir, session, opts.Progress)
 	if err != nil {
 		status(benchLine(name, stats, "failed"))
+		if stats.kept {
+			status(resumeHint(err))
+		}
 		return err
+	}
+	if stats.Resumed > 0 {
+		status("Nối tiếp: đã có sẵn " + formatBytes(stats.Resumed) + " từ lần trước")
 	}
 	status(fmt.Sprintf("Đã nhận %s trong %.2f s (%.1f Mbit/s)", formatBytes(stats.Bytes), stats.Elapsed.Seconds(), mbps(stats)))
 	for _, f := range session.Files {
@@ -123,15 +130,26 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	return nil
 }
 
+// resumeHint is D16's message: the partial files and the sidecar were kept,
+// so running the same command again continues from them.
+func resumeHint(err error) string {
+	var he *multiwire.HubError
+	if errors.As(err, &he) && he.Code == multiwire.ErrSenderGone {
+		return "Người gửi đã rời; khi người gửi quay lại, chạy lại đúng lệnh này để nhận tiếp."
+	}
+	return "Đã giữ phần đã nhận; chạy lại đúng lệnh này để nhận tiếp."
+}
+
 // benchLine is the machine-readable result line (phan-cong.md, "Định dạng
 // chung"), e.g.
 //
-//	bench: role=recv name=an-pc bytes=1485169722 seconds=61.90 mbps=191.9 result=done
+//	bench: role=recv name=an-pc bytes=1485169722 resumed=0 seconds=61.90 mbps=191.9 result=done
 //
-// bytes is what was written: the whole TotalSize on success, less on failure.
+// bytes is what this run wrote (the clock and mbps cover this run only);
+// resumed is what an earlier run had already written.
 func benchLine(name string, s Stats, result string) string {
-	return fmt.Sprintf("bench: role=recv name=%s bytes=%d seconds=%.2f mbps=%.1f result=%s",
-		benchName(name), s.Bytes, s.Elapsed.Seconds(), mbps(s), result)
+	return fmt.Sprintf("bench: role=recv name=%s bytes=%d resumed=%d seconds=%.2f mbps=%.1f result=%s",
+		benchName(name), s.Bytes, s.Resumed, s.Elapsed.Seconds(), mbps(s), result)
 }
 
 // mbps is file bytes × 8 / seconds / 1e6, the unit iperf3 and

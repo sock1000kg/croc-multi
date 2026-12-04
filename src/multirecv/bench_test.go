@@ -40,11 +40,11 @@ func TestReceiveStreamStats(t *testing.T) {
 
 func TestBenchLine(t *testing.T) {
 	got := benchLine("an pc\x1b[31m", Stats{Bytes: 1485169722, Elapsed: 61900 * time.Millisecond}, "done")
-	want := "bench: role=recv name=an_pc_[31m bytes=1485169722 seconds=61.90 mbps=191.9 result=done"
+	want := "bench: role=recv name=an_pc_[31m bytes=1485169722 resumed=0 seconds=61.90 mbps=191.9 result=done"
 	if got != want {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
-	if got := benchLine("", Stats{}, "failed"); got != "bench: role=recv name=? bytes=0 seconds=0.00 mbps=0.0 result=failed" {
+	if got := benchLine("", Stats{}, "failed"); got != "bench: role=recv name=? bytes=0 resumed=0 seconds=0.00 mbps=0.0 result=failed" {
 		t.Fatal(got)
 	}
 	if got := formatBytes(1485169722); got != "1.38 GiB" {
