@@ -17,7 +17,7 @@ import (
 
 type testStream struct {
 	data     [][]byte
-	controls []controlMessage
+	controls []multiwire.Control
 }
 
 func (s *testStream) ReceiveData(ctx context.Context) ([]byte, error) {
@@ -35,7 +35,7 @@ func (s *testStream) SendControl(ctx context.Context, b []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var message controlMessage
+	var message multiwire.Control
 	if err := json.Unmarshal(b, &message); err != nil {
 		return err
 	}
@@ -66,9 +66,17 @@ func TestReceiveStreamControls(t *testing.T) {
 		if len(s.controls) != 3 || s.controls[0].Type != "ready" || s.controls[1].Type != "progress" || s.controls[2].Type != "done" || s.controls[2].OK == nil || !*s.controls[2].OK || *s.controls[2].Bytes != int64(len(data)) {
 			t.Fatalf("controls: %+v", s.controls)
 		}
+		ready := s.controls[0]
+		if len(ready.ReceiverID) != 32 || len(ready.Resume) != 1 || ready.Resume[0].Verified || ready.Resume[0].FirstGap != 0 {
+			t.Fatalf("ready: %+v", ready)
+		}
 		got, err := os.ReadFile(filepath.Join(dir, "file"))
 		if err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("got %q: %v", got, err)
+		}
+		// Nothing left to resume: the sidecar is gone after "done".
+		if m, _ := filepath.Glob(filepath.Join(dir, ".croc-multi-*")); len(m) != 0 {
+			t.Fatalf("left %v", m)
 		}
 	})
 	t.Run("hash failure", func(t *testing.T) {
@@ -84,9 +92,28 @@ func TestReceiveStreamControls(t *testing.T) {
 		if last.Type != "fail" || last.Reason != "hash-mismatch" {
 			t.Fatalf("control %+v", last)
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) != 0 {
-			t.Fatalf("entries %v: %v", entries, err)
+		if _, err = os.Stat(filepath.Join(dir, "file")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("bad file kept: %v", err)
+		}
+	})
+	t.Run("interrupted then resumed", func(t *testing.T) {
+		dir := t.TempDir()
+		s := &testStream{data: [][]byte{encrypt(chunk)}} // then EOF, like a dropped link
+		if err := ReceiveStream(context.Background(), s, dir, session, nil); err == nil {
+			t.Fatal("no error")
+		}
+		rid := s.controls[0].ReceiverID
+		s = &testStream{data: [][]byte{encrypt(end), encrypt([]byte{3})}}
+		stats, err := receiveStream(context.Background(), s, dir, session, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := s.controls[0]
+		if ready.ReceiverID != rid || ready.Resume[0].FirstGap != int64(len(data)) || stats.Resumed != int64(len(data)) || stats.Bytes != 0 {
+			t.Fatalf("ready %+v stats %+v", ready, stats)
+		}
+		if last := s.controls[len(s.controls)-1]; last.Type != "done" || *last.Bytes != int64(len(data)) {
+			t.Fatalf("done %+v", last)
 		}
 	})
 	t.Run("cancel", func(t *testing.T) {

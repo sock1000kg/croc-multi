@@ -323,12 +323,15 @@ type slot struct {
   }
   ```
 
-  - Ghi bằng `root.WriteFileAtomic` (`src/receivefs/root.go:298`), mỗi 8 MiB dữ liệu mới và khi
-    thoát; xóa sau khi gửi `done`.
+  - Ghi bằng `root.WriteFileAtomic` (`src/receivefs/root.go:298`) khi nội dung đổi (lúc bắt đầu,
+    một file khớp băm hay bị xóa) và khi thoát; xóa sau khi gửi `done`. Không ghi mỗi 8 MiB: điểm
+    nối lại đọc từ chính file dở (khối toàn 0), nên dữ liệu mới không làm đổi tệp trạng thái.
   - `manifestID` tính từ danh sách đã **làm sạch** qua `receivefs.ValidateEntries`, để hai lần chạy
     luôn ra cùng một số.
-- `New(outDir, session, sc *sidecar)`: file đích đã tồn tại chỉ được chấp nhận nếu có trong `sc`
-  **và** đúng kích thước; ngược lại vẫn báo "destination already exists" như hiện tại.
+- `New(outDir, session, progress)` tự đọc tệp trạng thái (hoặc tạo mới với `ReceiverID` ngẫu nhiên)
+  và ghi nó **trước** khi tạo file nào. File đích đã tồn tại chỉ được chấp nhận nếu có trong tệp
+  trạng thái **và** đúng kích thước; ngược lại vẫn báo "destination already exists" như hiện tại.
+  `Receiver.ReceiverID()` và `Receiver.Resume()` cho thông điệp `ready`.
 - `resumePoints(root, sc, session) []multiwire.FileResume`:
   - file `verified` → `Verified: true`;
   - file khác → `utils.MissingChunks(path, size, multiwire.ChunkSize)`. Khoảng trống đầu tiên làm

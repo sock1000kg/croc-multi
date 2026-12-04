@@ -16,10 +16,11 @@ sha256sum ~/nhan-<lượt>/<file>
 ```
 
 ```
-bench: role=recv name=an-pc bytes=1485169722 seconds=61.90 mbps=191.9 result=done
+bench: role=recv name=an-pc bytes=1485169722 resumed=0 seconds=61.90 mbps=191.9 result=done
 ```
 
-- `seconds`: từ khung `DATA` đầu tiên tới khi mọi file khớp băm; không tính phòng chờ.
+- `seconds`: từ khung `DATA` đầu tiên **của lần chạy này** tới khi mọi file khớp băm; không tính phòng chờ.
+- `bytes`: số byte lần chạy này ghi; `resumed`: số byte đã có sẵn trên đĩa từ lần chạy trước (nối lại, v2).
 - `mbps` = `bytes × 8 / seconds / 1 000 000`, cùng đơn vị với `iperf3`.
 - `result=failed`: `bytes` là số byte đã ghi trước khi lỗi.
 - Người nhận nên đặt `--name` (không dấu cách) để người gửi và bảng này nhận ra ai là ai.

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/schollz/croc/v11/src/multiwire"
 )
 
 // Stream is an authenticated session's data and control transport. ReceiveData
@@ -16,34 +18,25 @@ type Stream interface {
 	SendControl(context.Context, []byte) error
 }
 
-// controlMessage is the JSON the receiver sends the sender in DIRECT frames
-// (contracts.md §3): "ready" (manifest accepted, send DATA), "progress"
-// (at most every 500 ms), "done" (all hashes matched) or "fail" (with Reason).
-// Pointer fields so that omitempty drops unset ones but keeps a real 0/false.
-type controlMessage struct {
-	Type   string `json:"t"`
-	Files  *int   `json:"files,omitempty"`
-	Bytes  *int64 `json:"bytes,omitempty"`
-	OK     *bool  `json:"ok,omitempty"`
-	Reason string `json:"reason,omitempty"`
-	Token  []byte `json:"token,omitempty"` // "done" only: Session.DoneToken, proves the done is ours
-}
-
 // Stats is the timing of one received session (phan-cong.md, "Định dạng
-// chung"): the clock starts at the first DATA frame and stops once all-end
-// has been accepted (every hash matched), just before "done" is sent. The
-// lobby is not counted. On failure it stops at the error.
+// chung"): the clock starts at the first DATA frame of this run and stops
+// once all-end has been accepted (every hash matched), just before "done" is
+// sent. On failure it stops at the error.
 type Stats struct {
-	Bytes   int64         // plaintext file bytes written
+	Bytes   int64         // plaintext file bytes written in this run
+	Resumed int64         // bytes already on disk from an earlier run
 	Elapsed time.Duration // 0 if no DATA arrived
+	kept    bool          // partial files and sidecar kept: re-running resumes
 }
 
 // ReceiveStream receives an already authenticated session. The stream adapter
 // must direct control messages to the sender and unblock on context cancellation.
 //
-// Order: New (validate manifest) → send "ready" → Accept every DATA payload
-// until all-end → send "done". Any error sends "fail" (best effort) and is
-// returned; Receiver.Close then deletes unfinished temp files.
+// Order: New (validate manifest, adopt partials) → send "ready" with the
+// receiverID and resume points → Accept every DATA payload until all-end →
+// send "done" → delete the sidecar. Any error sends "fail" (best effort) and
+// is returned; the partial files and the sidecar are kept so the same command
+// resumes, except a file whose data turned out wrong, which is deleted.
 func ReceiveStream(ctx context.Context, stream Stream, outDir string, session Session, progress func(int64, int64)) error {
 	_, err := receiveStream(ctx, stream, outDir, session, progress)
 	return err
@@ -57,7 +50,7 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 			stats.Elapsed = time.Since(started)
 		}
 	}
-	send := func(message controlMessage) error {
+	send := func(message multiwire.Control) error {
 		payload, err := json.Marshal(message)
 		if err != nil {
 			return err
@@ -66,16 +59,22 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 	}
 	receiver, err := New(outDir, session, progress)
 	if err != nil {
-		_ = send(controlMessage{Type: "fail", Reason: "write-error"})
+		_ = send(multiwire.Control{Type: multiwire.ControlFail, Reason: "write-error"})
 		return stats, err
 	}
+	stats.Resumed, stats.kept = receiver.resumed, true
 	defer func() {
 		stop()
-		stats.Bytes = receiver.received
-		result = errors.Join(result, receiver.Close())
+		stats.Bytes = max(receiver.received-receiver.resumed, 0)
+		stats.kept = !receiver.finished
+		result = errors.Join(result, receiver.Close(true))
 	}()
-	if err = send(controlMessage{Type: "ready"}); err != nil {
+	ready := multiwire.Control{Type: multiwire.ControlReady, ReceiverID: receiver.ReceiverID(), Resume: receiver.Resume()}
+	if err = send(ready); err != nil {
 		return stats, fmt.Errorf("send ready: %w", err)
+	}
+	if progress != nil && receiver.resumed > 0 {
+		progress(receiver.received, receiver.total)
 	}
 	lastProgress := time.Time{}
 	for {
@@ -96,25 +95,21 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 			if errors.Is(err, ErrHashMismatch) {
 				reason = "hash-mismatch"
 			}
-			_ = send(controlMessage{Type: "fail", Reason: reason})
+			_ = send(multiwire.Control{Type: multiwire.ControlFail, Reason: reason})
 			return stats, err
 		}
 		if done {
 			stop()
-			ok := true
-			if err = send(controlMessage{Type: "done", OK: &ok, Bytes: &receiver.received, Token: session.DoneToken}); err != nil {
+			ok, total := true, receiver.received
+			if err = send(multiwire.Control{Type: multiwire.ControlDone, OK: &ok, Bytes: &total, Token: session.DoneToken}); err != nil {
 				return stats, fmt.Errorf("send done: %w", err)
 			}
-			return stats, nil
+			return stats, receiver.finish()
 		}
+		// Bytes include what an earlier run wrote, so the sender's % is right.
 		if receiver.received != before && time.Since(lastProgress) >= 500*time.Millisecond {
-			files := 0
-			for _, file := range receiver.files {
-				if file.done {
-					files++
-				}
-			}
-			if err = send(controlMessage{Type: "progress", Files: &files, Bytes: &receiver.received}); err != nil {
+			total := receiver.received
+			if err = send(multiwire.Control{Type: multiwire.ControlProgress, Bytes: &total}); err != nil {
 				return stats, fmt.Errorf("send progress: %w", err)
 			}
 			lastProgress = time.Now()
