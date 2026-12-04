@@ -16,6 +16,7 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisession"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
@@ -145,12 +146,12 @@ func sendTree(t *testing.T, room string, paths []string, n int) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
-	hub := multihub.New(multihub.Config{MaxReceivers: n})
+	hub := multihub.New(multihub.Config{MaxReceivers: n, Spool: multispool.Config{Dir: t.TempDir()}})
 	connect := func(role multiwire.Role) *multisession.Link {
 		t.Helper()
 		c, s := multihub.Pipe()
 		go hub.Serve(room, s)
-		l, e := multisession.NewLink(ctx, c, role, n)
+		l, e := multisession.NewLink(ctx, c, role, n, 0)
 		if e != nil {
 			t.Fatal(e)
 		}

@@ -194,18 +194,22 @@ func (l *Link) RecvPeer(ctx context.Context, id uint16) (multiwire.Frame, error)
 }
 
 // NewLink sends JOIN on an already-connected Conn and waits for JOIN_ACK
-// (until ctx ends). maxReceivers is the sender's receiver count; receivers
-// pass 0. On success the Link owns c and starts reading it.
-func NewLink(ctx context.Context, c multiwire.Conn, role multiwire.Role, maxReceivers int) (*Link, error) {
-	if maxReceivers < 0 || maxReceivers > 255 {
+// (until ctx ends). maxReceivers is the sender's receiver count and total
+// the size of its files (the hub reserves its buffer from it); receivers pass
+// 0, 0. On success the Link owns c and starts reading it.
+func NewLink(ctx context.Context, c multiwire.Conn, role multiwire.Role, maxReceivers int, total int64) (*Link, error) {
+	if maxReceivers < 0 || maxReceivers > 255 || total < 0 {
 		return nil, errors.New("invalid receiver limit")
 	}
 	// Receive has no deadline of its own: closing c on ctx end unblocks it.
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 
-	// JOIN payload: version u8 | role u8 | maxReceivers u8
-	b, _ := multiwire.Encode(multiwire.Frame{Type: multiwire.TypeJoin, Payload: []byte{multiwire.Version, byte(role), byte(maxReceivers)}})
+	join := multiwire.JoinReceiverPayload()
+	if role == multiwire.RoleSender {
+		join = multiwire.JoinSenderPayload(uint8(maxReceivers), total)
+	}
+	b, _ := multiwire.Encode(multiwire.Frame{Type: multiwire.TypeJoin, Payload: join})
 	if e := c.Send(b); e != nil {
 		return nil, e
 	}
@@ -250,7 +254,7 @@ var ErrNotMultiRelay = errors.New("relay này không hỗ trợ multi-send; dùn
 // Dial connects to the relay at addr, enters room "multi:<RoomName of code>"
 // and JOINs with the given role. It is the real-network counterpart of
 // NewLink(multihub.Pipe()).
-func Dial(ctx context.Context, addr, pass, code string, role multiwire.Role, maxReceivers int) (*Link, error) {
+func Dial(ctx context.Context, addr, pass, code string, role multiwire.Role, maxReceivers int, total int64) (*Link, error) {
 	parts, e := codephrase.Parse(code)
 	if e != nil {
 		return nil, e
@@ -263,7 +267,7 @@ func Dial(ctx context.Context, addr, pass, code string, role multiwire.Role, max
 	}
 	deadline, cancel := context.WithTimeout(ctx, joinAckTimeout)
 	defer cancel()
-	l, e := NewLink(deadline, multiwire.FromComm(c), role, maxReceivers)
+	l, e := NewLink(deadline, multiwire.FromComm(c), role, maxReceivers, total)
 	if e != nil {
 		c.Close()
 		if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, ErrNotMultiRelay) {

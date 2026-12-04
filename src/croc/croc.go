@@ -132,6 +132,10 @@ type Options struct {
 	ExtendedClipboard bool
 	NoUpdateCheck     bool
 	Transport         TransportMode `json:",omitempty"`
+	// StatusFile, when set, makes Send write a Status there every second
+	// (status_file.go). Set only by multi-send for its croc child, from the
+	// CROC_MULTI_STATUS_FILE environment variable; never remembered.
+	StatusFile string `json:"-"`
 }
 
 // TransportMode controls how a sender selects the file-data connection after
@@ -264,6 +268,9 @@ type Client struct {
 	externalIPReady            chan struct{}
 	externalIPReadyOnce        sync.Once
 	transferStarted            atomic.Bool
+	// statusBytes counts file data sent, for Options.StatusFile. Unlike
+	// TotalSent it never resets per file and can be read from any goroutine.
+	statusBytes atomic.Int64
 	// localRelayPort is the control port of the ephemeral local relay started by
 	// setupLocalRelay(). It is captured before any goroutines that might
 	// overwrite c.Options.RelayPorts are launched.
@@ -1808,6 +1815,9 @@ func (c *Client) Send(filesInfo []FileInfo, emptyFoldersToTransfer []FileInfo, t
 	go c.stop.done()
 	defer c.stop.Cancel()
 	defer c.closeTailcatBundle()
+	if c.Options.StatusFile != "" {
+		defer c.startStatusFile()()
+	}
 	c.EmptyFoldersToTransfer = emptyFoldersToTransfer
 	c.TotalNumberFolders = totalNumberFolders
 	c.TotalNumberOfContents = len(filesInfo)
@@ -3945,6 +3955,7 @@ func (c *Client) sendData(i int, dataConn *comm.Comm, fread *os.File, queue *req
 			c.mutex.Lock()
 			c.TotalSent += int64(n)
 			c.mutex.Unlock()
+			c.statusBytes.Add(int64(n))
 			queue.complete()
 		}
 

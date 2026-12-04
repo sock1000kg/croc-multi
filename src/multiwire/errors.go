@@ -4,7 +4,6 @@ import "fmt"
 
 // errorNames are the short names docs/contracts.md §2.2 uses for each code.
 var errorNames = map[uint8]string{
-	ErrRoomLocked: "room-locked",
 	ErrRoomFull:   "room-full",
 	ErrNoSender:   "no-sender",
 	ErrKickedSlow: "kicked-slow",

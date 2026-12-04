@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	log "github.com/schollz/croc/v11/src/logger"
 	"github.com/schollz/croc/v11/src/models"
 	"github.com/schollz/croc/v11/src/multihub"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/publicrelay"
 	"github.com/schollz/croc/v11/src/storeclient"
 	"github.com/schollz/croc/v11/src/tcp"
@@ -45,7 +47,8 @@ func RunContext(ctx context.Context) (err error) {
 	runtime.GOMAXPROCS(runtime.NumCPU())
 
 	err = newApp().RunContext(ctx, os.Args)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	// An interrupted multi-send is incomplete and must exit with status 1 (D3).
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, errMultiSendInterrupted) {
 		return ctxErr
 	}
 	return err
@@ -177,8 +180,11 @@ func newApp() *cli.App {
 				&cli.IntFlag{Name: "room-join-limit", Value: tcp.DEFAULT_ROOM_JOIN_LIMIT, Usage: "maximum joins per room in the admission window", EnvVars: []string{"CROC_ROOM_JOIN_LIMIT"}},
 				&cli.DurationFlag{Name: "join-limit-window", Value: tcp.DEFAULT_JOIN_LIMIT_WINDOW, Usage: "sliding window for relay admission limits", EnvVars: []string{"CROC_JOIN_LIMIT_WINDOW"}},
 				&cli.IntFlag{Name: "multi-max-receivers", Value: multihub.DefaultMaxReceivers, Usage: "maximum receivers per multi-send room (1-255)", EnvVars: []string{"CROC_MULTI_MAX_RECEIVERS"}},
-				&cli.IntFlag{Name: "multi-queue-mb", Value: multihub.DefaultQueueBytes >> 20, Usage: "outgoing buffer per multi-send receiver, in MB", EnvVars: []string{"CROC_MULTI_QUEUE_MB"}},
-				&cli.DurationFlag{Name: "multi-stall-timeout", Value: multihub.DefaultStallTimeout, Usage: "drop a multi-send receiver whose buffer stays full this long", EnvVars: []string{"CROC_MULTI_STALL_TIMEOUT"}},
+				&cli.DurationFlag{Name: "multi-stall-timeout", Value: multihub.DefaultStallTimeout, Usage: "drop a multi-send receiver that takes no data for this long", EnvVars: []string{"CROC_MULTI_STALL_TIMEOUT"}},
+				&cli.StringFlag{Name: "multi-spool-dir", Usage: "directory for multi-send disk buffers, cleared at start (default: a shared folder in the system temp dir, not cleared)", EnvVars: []string{"CROC_MULTI_SPOOL_DIR"}},
+				&cli.IntFlag{Name: "multi-spool-max-gb", Value: int(multispool.DefaultMaxTotalBytes >> 30), Usage: "disk all multi-send buffers may use together, in GiB", EnvVars: []string{"CROC_MULTI_SPOOL_MAX_GB"}},
+				&cli.IntFlag{Name: "multi-room-max-gb", Usage: "largest multi-send transfer, in GiB (default: --multi-spool-max-gb)", EnvVars: []string{"CROC_MULTI_ROOM_MAX_GB"}},
+				&cli.IntFlag{Name: "multi-spool-min-free-mb", Value: int(multispool.DefaultMinFreeBytes >> 20), Usage: "disk space multi-send buffers always leave free, in MiB", EnvVars: []string{"CROC_MULTI_SPOOL_MIN_FREE_MB"}},
 				&cli.IntFlag{Name: "multi-join-rate", Value: tcp.DEFAULT_MULTI_JOIN_RATE, Usage: "multi-send room joins per minute per source IP", EnvVars: []string{"CROC_MULTI_JOIN_RATE"}},
 			},
 		},
@@ -333,7 +339,7 @@ Do you wish to continue to enable the classic mode? (y/N) `, colorEnabled))
 
 		return receive(c)
 	}
-	
+
 	registerMulti(app)
 
 	return app
@@ -688,6 +694,7 @@ func send(c *cli.Context) (err error) {
 		ExtendedClipboard: c.Bool("extended-clipboard"),
 		NoUpdateCheck:     c.Bool("no-update-check"),
 		Transport:         transport,
+		StatusFile:        os.Getenv("CROC_MULTI_STATUS_FILE"), // multi-send's 1-1 child only (plan-v2 D25)
 	}
 	if crocOptions.RelayAddress != models.DEFAULT_RELAY {
 		crocOptions.RelayAddress6 = ""
@@ -1204,10 +1211,6 @@ func relay(c *cli.Context) (err error) {
 	if multiMaxReceivers < 1 || multiMaxReceivers > 255 {
 		return fmt.Errorf("--multi-max-receivers must be between 1 and 255")
 	}
-	multiQueueMB := c.Int("multi-queue-mb")
-	if multiQueueMB <= 0 {
-		return fmt.Errorf("--multi-queue-mb must be positive")
-	}
 	multiStallTimeout := c.Duration("multi-stall-timeout")
 	if multiStallTimeout <= 0 {
 		return fmt.Errorf("--multi-stall-timeout must be positive")
@@ -1218,11 +1221,28 @@ func relay(c *cli.Context) (err error) {
 	}
 	// One hub for every port, so a multi-send room is the same room whichever
 	// relay port a client used.
+	spoolMaxGB, roomMaxGB := c.Int("multi-spool-max-gb"), c.Int("multi-room-max-gb")
+	if spoolMaxGB <= 0 || roomMaxGB < 0 {
+		return fmt.Errorf("--multi-spool-max-gb must be positive and --multi-room-max-gb not negative")
+	}
+	spoolMinFreeMB := c.Int("multi-spool-min-free-mb")
+	if spoolMinFreeMB < 0 {
+		return fmt.Errorf("--multi-spool-min-free-mb must not be negative")
+	}
 	multiHub := multihub.New(multihub.Config{
 		MaxReceivers: multiMaxReceivers,
-		QueueBytes:   multiQueueMB << 20,
 		StallTimeout: multiStallTimeout,
+		Spool: multispool.Config{
+			Dir:           c.String("multi-spool-dir"),
+			MaxTotalBytes: int64(spoolMaxGB) << 30,
+			MaxRoomBytes:  int64(roomMaxGB) << 30,
+			// multispool reads 0 as "default" and a negative value as "none".
+			MinFreeBytes: cmp.Or(int64(spoolMinFreeMB)<<20, -1),
+		},
 	})
+	if err := multiHub.PrepareSpool(); err != nil {
+		return fmt.Errorf("--multi-spool-dir: %w", err)
+	}
 	debugString := "info"
 	if c.Bool("debug") {
 		debugString = "debug"

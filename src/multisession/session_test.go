@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multisession"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 	"testing"
 	"time"
@@ -14,12 +15,12 @@ import (
 func TestSessionAuthentication(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	hub := multihub.New(multihub.Config{MaxReceivers: 3, QueueBytes: 8 << 20, StallTimeout: time.Second})
+	hub := multihub.New(multihub.Config{MaxReceivers: 3, StallTimeout: time.Second, Spool: multispool.Config{Dir: t.TempDir()}})
 	connect := func(role multiwire.Role) *multisession.Link {
 		t.Helper()
 		c, s := multihub.Pipe()
 		go hub.Serve("multi:test", s)
-		l, e := multisession.NewLink(ctx, c, role, 3)
+		l, e := multisession.NewLink(ctx, c, role, 3, 0)
 		if e != nil {
 			t.Fatal(e)
 		}

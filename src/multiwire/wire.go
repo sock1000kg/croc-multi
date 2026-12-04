@@ -50,20 +50,23 @@ const (
 // are written out explicitly so that adding or reordering a line can never
 // renumber an existing type.
 const (
-	TypeJoin         uint8 = 1 // client → hub: version u8 | role u8 | maxReceivers u8 (sender only)
-	TypeJoinAck      uint8 = 2 // hub → client: version u8 | memberID u16 | maxReceivers u8
-	TypeMemberJoined uint8 = 3 // hub → sender: memberID u16 | addrLen u8 | addr
-	TypeMemberLeft   uint8 = 4 // hub → sender: memberID u16 | reason u8 (LeftQuit/LeftSlow/LeftNetwork)
-	TypeDirect       uint8 = 5 // receiver ↔ sender: private control message (JSON or ciphertext)
-	TypeData         uint8 = 6 // sender → hub → every receiver: one encrypted record
-	TypePing         uint8 = 7 // both ways: keep-alive; a client answers every PING with a PING
-	TypeError        uint8 = 8 // hub → client: code u8 | UTF-8 message (see HubError)
-	TypeKick         uint8 = 9 // sender → hub: memberID u16 | reason u8; hub closes that receiver
+	TypeJoin         uint8 = 1  // client → hub: version u8 | role u8, sender adds maxReceivers u8 | totalSize u64 (join.go)
+	TypeJoinAck      uint8 = 2  // hub → client: version u8 | memberID u16 | maxReceivers u8
+	TypeMemberJoined uint8 = 3  // hub → sender: memberID u16 | addrLen u8 | addr
+	TypeMemberLeft   uint8 = 4  // hub → sender: memberID u16 | reason u8 (LeftQuit/LeftSlow/LeftNetwork)
+	TypeDirect       uint8 = 5  // receiver ↔ sender: private control message (JSON or ciphertext)
+	TypeData         uint8 = 6  // sender → hub → every receiver: one encrypted record
+	TypePing         uint8 = 7  // both ways: keep-alive; a client answers every PING with a PING
+	TypeError        uint8 = 8  // hub → client: code u8 | UTF-8 message (see HubError)
+	TypeKick         uint8 = 9  // sender → hub: memberID u16 | reason u8; hub closes that receiver
+	TypeStart        uint8 = 10 // sender → hub: memberID u16 | fromRecord u64; stream the spool to it from that record (control.go)
+	TypeStop         uint8 = 11 // sender → hub: memberID u16; stop DATA to it, control frames still flow
+	TypeStats        uint8 = 12 // hub → sender, every 2 s: ingest u64 | count u8 | count × {memberID u16, delivered u64}
 )
 
 // Error codes, the first payload byte of a TypeError frame.
 const (
-	ErrRoomLocked uint8 = 1 // the transfer already started; no late joiners
+	// 1 was room-locked; removed with the lobby (plan-v2 D1). Never reuse it.
 	ErrRoomFull   uint8 = 2 // the room already has the sender's requested receiver count
 	ErrNoSender   uint8 = 3 // no sender in this room (yet); receivers retry this one
 	ErrKickedSlow uint8 = 4 // reserved: a stalled receiver is closed without a frame

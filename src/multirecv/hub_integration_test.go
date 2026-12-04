@@ -3,6 +3,7 @@ package multirecv_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisend"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
@@ -45,13 +47,18 @@ func (s hubStream) SendControl(ctx context.Context, b []byte) error {
 
 // Exercises the real sender and hub. Authentication awaits multisession.
 func TestSenderHubTwoReceivers(t *testing.T) {
-	hub := multihub.New(multihub.Config{MaxReceivers: 2, QueueBytes: 8 << 20, StallTimeout: time.Second})
+	hub := multihub.New(multihub.Config{MaxReceivers: 2, StallTimeout: time.Second, Spool: multispool.Config{Dir: t.TempDir()}})
 	connect := func(role byte) multihub.Conn {
 		t.Helper()
 		client, server := multihub.Pipe()
 		go hub.Serve("multi:test", server)
 		t.Cleanup(func() { client.Close() })
-		if err := client.Send([]byte{multiwire.TypeJoin, 0, 0, 0, 0, 0, multiwire.Version, role, 2}); err != nil {
+		join := multiwire.JoinReceiverPayload()
+		if multiwire.Role(role) == multiwire.RoleSender {
+			join = multiwire.JoinSenderPayload(2, 0)
+		}
+		f, _ := multiwire.Encode(multiwire.Frame{Type: multiwire.TypeJoin, Payload: join})
+		if err := client.Send(f); err != nil {
 			t.Fatal(err)
 		}
 		ack, err := client.Receive()
@@ -66,6 +73,11 @@ func TestSenderHubTwoReceivers(t *testing.T) {
 		frame, err := sender.Receive()
 		if err != nil || len(frame) < 6 || frame[0] != multiwire.TypeMemberJoined {
 			t.Fatalf("member: %x %v", frame, err)
+		}
+		// The hub streams its buffer only to receivers the sender STARTs.
+		start, _ := multiwire.Encode(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(binary.LittleEndian.Uint16(frame[6:]), 0)})
+		if err := sender.Send(start); err != nil {
+			t.Fatal(err)
 		}
 	}
 	data := bytes.Repeat([]byte("sender through hub\n"), 6000)

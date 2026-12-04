@@ -40,7 +40,7 @@ type u8 | flags u8 | from u16 | to u16 | payload
 
 | `type` | Tên | Chiều | Payload |
 |---|---|---|---|
-| 1 | `JOIN` | client → hub | `version u8 \| role u8 (1=gửi, 2=nhận) \| maxReceivers u8` (`maxReceivers` chỉ có nghĩa với người gửi) |
+| 1 | `JOIN` | client → hub | Người nhận: `version u8 \| role u8 (2)`. Người gửi: `version u8 \| role u8 (1) \| maxReceivers u8 \| totalSize u64` (tổng byte các file; hub giữ chỗ đệm đĩa theo nó, D14). Độ dài khác thì `bad-frame`. Dựng và đọc bằng `JoinSenderPayload` / `JoinReceiverPayload` / `ParseJoin` (`src/multiwire/join.go`), không cắt byte tay |
 | 2 | `JOIN_ACK` | hub → client | `version u8 \| memberID u16 \| maxReceivers u8` (`maxReceivers` là giá trị hub **thực sự áp dụng** cho phòng: bằng giá trị người gửi xin trong `JOIN` nếu nó từ 1 tới `--multi-max-receivers`, ngược lại (0 hoặc lớn hơn) bằng `--multi-max-receivers`; người gửi từ chối `--receivers` lớn hơn) |
 | 3 | `MEMBER_JOINED` | hub → người gửi | `memberID u16 \| địa chỉ từ xa (chuỗi, độ dài u8)` |
 | 4 | `MEMBER_LEFT` | hub → người gửi | `memberID u16 \| lý do u8` (0=thoát, mất kết nối hoặc im lặng quá 60 giây, 1=bị loại chậm, 2=lỗi mạng: dự trữ, hub hiện không dùng vì không phân biệt được với 0) |
@@ -49,12 +49,15 @@ type u8 | flags u8 | from u16 | to u16 | payload
 | 7 | `PING` | hub ↔ client | Rỗng |
 | 8 | `ERROR` | hub → client | `mã u8 \| thông báo UTF-8` |
 | 9 | `KICK` | người gửi → hub | `memberID u16 \| lý do u8` (0=bị từ chối, 1=đã đủ người). Hub đóng kết nối đó ngay, nhả chỗ, không báo `MEMBER_LEFT` ngược lại cho người gửi. Người nhận gửi `KICK` thì hub trả `bad-frame` |
+| 10 | `START` | người gửi → hub | `memberID u16 \| fromRecord u64`. Hub phát đệm đĩa của phòng cho người đó từ bản ghi `fromRecord` (đếm từ 0 trên cả luồng `DATA`, tính bằng `RecordIndex`, mục 4). Người chưa được `START` không nhận `DATA`. `START` lần nữa thì phát lại từ điểm mới. `StartPayload` / `ParseStart` |
+| 11 | `STOP` | người gửi → hub | `memberID u16`. Ngừng gửi `DATA` cho người đó (chuyển sang croc 1-1); `DIRECT` vẫn đi. `StopPayload` / `ParseStop` |
+| 12 | `STATS` | hub → người gửi | Mỗi 2 giây **từ lúc mở phòng**, kể cả khi chưa có người nhận (`count` = 0), để người gửi đo tốc độ tải lên $x$ trước khi ai vào (plan-v2 D24): `ingest u64 \| count u8 \| count × {memberID u16 \| delivered u64}`, người theo thứ tự mã tăng dần. Bộ đếm byte thô từ lúc mở phòng; người gửi tự tính tốc độ. `EncodeStats` / `ParseStats` |
 
 ### 2.2 Mã lỗi (`ERROR`)
 
 | Mã | Tên | Ý nghĩa |
 |---|---|---|
-| 1 | `room-locked` | Phòng đã bắt đầu gửi dữ liệu nên không nhận thêm người |
+| 1 | `room-locked` | **Bỏ** (plan-v2 D1: không còn phòng chờ, người vào muộn được phát từ đệm đĩa). Hub ngừng gửi từ V1b; mã 1 để trống, không dùng lại |
 | 2 | `room-full` | Vượt số người nhận tối đa của phòng (`maxReceivers` trong `JOIN_ACK` của người gửi) |
 | 3 | `no-sender` | Chưa có người gửi trong phòng |
 | 4 | `kicked-slow` | Dự trữ. Hub hiện **không gửi** mã này: người nhận bị loại vì chậm chỉ thấy kết nối bị đóng (mục 2.3) |
@@ -73,34 +76,43 @@ type u8 | flags u8 | from u16 | to u16 | payload
 - **Người nhận vào trước khi có người gửi:** hub trả `no-sender`; client thử lại mỗi 5 giây
   trong tối đa 30 giây (6 lần). Mỗi lần thử tính vào giới hạn 120 lượt vào/phút theo IP, nên
   nhịp 5 giây cho phép tới 10 người nhận chung một IP (NAT) cùng chờ.
-- **Khóa phòng ở hub:** chỉ một quy tắc tự động: sau khi người gửi gửi `DATA` đầu tiên, hub
-  trả `room-locked` cho `JOIN` mới (người vào muộn cũng không giải mã được gì).
+- **Không khóa phòng** (plan-v2 D1): người vào sau khi đã có `DATA` vẫn vào được; người gửi
+  quyết định có `START` họ hay không. Số người tối đa vẫn là `maxReceivers` (`room-full`).
+- **Đệm đĩa** (plan-v2, `src/multispool`): mỗi phòng có một file đệm, giữ chỗ theo `totalSize`
+  trong `JOIN` của người gửi. Không đủ chỗ thì hub trả `bad-frame` với lý do
+  (`file larger than this relay's buffer (X GB)` hoặc `relay buffer is full, try again later`)
+  rồi đóng. Người gửi gửi `DATA` quá phần đã báo thì hub trả `bad-frame` và đóng phòng. File đệm
+  bị xóa khi người gửi thoát, **trước** khi gửi `sender-gone`.
 - **Chặn người lạ là việc của người gửi** (không có khung `LOCK`): người gửi duyệt từng
   người (`--approve`) và tự đếm số người đã duyệt. Khi từ chối một người, hoặc khi đã đủ
   `--receivers N`, người gửi gửi `reject` (`"refused"`/`"locked"`) qua `DIRECT` để người
   nhận thật thấy lý do, rồi gửi `KICK` để hub **đóng kết nối ngay**, kể cả khi client của
   người đó cố giữ máy. Chỉ `reject` thôi là chưa đủ vì nó chỉ là một thông điệp.
 - Hub không tự khóa theo số người: chỗ trống do người bị `KICK` hoặc tự rời được nhả lại.
-- Hết `--timeout` mà chưa bắt đầu thì người gửi thoát, hub đóng phòng (`sender-gone`).
-  `--timeout` chỉ bao phòng chờ; khi đã bắt đầu truyền thì không còn hạn tổng.
-- **Áp lực ngược:** mỗi người nhận có hàng đợi gửi ra khoảng **8 MB**, tính theo số khung
-  (`QueueBytes / 32 KB`, tức 256 khung với 8 MB, vì mỗi khung `DATA` ≈ 32 KB). Khi bất kỳ
-  hàng đợi nào đầy, hub ngừng đọc từ người gửi. Hàng đợi của một người nhận **đầy liên tục
-  trong 30 giây** (không nhận thêm được khung nào) thì người đó bị loại: hub **đóng kết nối**
-  của người đó (không gửi `ERROR kicked-slow`, vì người không đọc thì cũng không nhận được nó)
-  và gửi `MEMBER_LEFT` (lý do 1) cho người gửi. Việc kiểm tra chỉ chạy khi hub đang cố đưa
-  khung vào hàng đợi đó.
+- **Mỗi người nhận một tốc độ:** `DATA` của người gửi vào file đệm ngay, không chờ ai. Mỗi người
+  nhận có một goroutine ghi riêng: gửi khung điều khiển trước (`JOIN_ACK`, `DIRECT`, `PING`,
+  `ERROR`; hàng đợi 64 khung), còn lại là bản ghi tiếp theo trong file đệm, từ chỗ `START` gần
+  nhất. `START`/`STOP` đi cùng hàng đợi đó, nên sau `STOP` không còn bản ghi cũ nào lọt ra.
+- **Người nhận kẹt:** một lệnh gửi tới một người nhận bị chặn quá `--multi-stall-timeout`
+  (30 giây) thì người đó bị loại: hub **đóng kết nối** (không gửi `ERROR kicked-slow`) và gửi
+  `MEMBER_LEFT` lý do 1. Người khác và người gửi không bị chậm theo.
 - `PING`: hub gửi mỗi 15 giây; không nhận được khung nào từ một client trong 60 giây thì coi
   là chết: hub đóng kết nối (người nhận: `MEMBER_LEFT` lý do 0 cho người gửi; người gửi:
   phòng đóng, `sender-gone`).
   - **Client phải trả lời mỗi `PING` của hub bằng một `PING`** (khung rỗng, `to` = 0). Đây là
-    cách duy nhất để một client đang chờ (chờ PAKE, chờ duyệt, chờ người gửi bấm Enter) cho
+    cách duy nhất để một client đang chờ (chờ PAKE, chờ duyệt, chờ `START`) cho
     hub biết nó còn sống; người nhận không gửi gì thì bị loại sau 60 giây.
   - Hub **không** trả lời `PING` của client (tránh hai bên trả lời nhau mãi). Client vẫn có
     thể tự gửi `PING` bất cứ lúc nào để giữ kết nối.
 - Người gửi thoát: hub gửi `ERROR sender-gone` cho mọi người nhận rồi đóng phòng.
 - Giới hạn cấu hình được trên `croc relay`: `--multi-max-receivers` (mặc định **16**),
-  `--multi-queue-mb` (8), `--multi-stall-timeout` (30s); khung ≤ 64 KB.
+  `--multi-stall-timeout` (30s); khung ≤ 64 KB. Đệm đĩa:
+  - `--multi-spool-dir`: thư mục riêng của relay này, **dọn sạch file `*.spool` khi khởi động**.
+    Không đặt thì dùng `os.TempDir()/croc-multi`, có thể chung với relay khác nên không dọn;
+  - `--multi-spool-max-gb` (5): tổng dung lượng mọi phòng; `--multi-room-max-gb` (0 = bằng
+    tổng): phòng lớn nhất; `--multi-spool-min-free-mb` (512; 0 = không chừa): luôn chừa trống.
+  - Thư mục đệm biến mất hay không đọc được thì người gửi nhận `relay buffer unavailable`
+    (chi tiết chỉ ghi vào log relay).
 - **Hub không phạt theo IP.** Nhiều người có thể chung một IP (NAT của trường, quán cà phê),
   và tên phòng là băm của code nên ai tới được phòng đều đã biết code; hub không có cách đúng
   để phân biệt người lạ với bạn bè. Chống làm phiền là việc của người gửi (mục 3.5).
@@ -173,14 +185,17 @@ Người gửi gửi `session`, **mã hóa bằng khóa cặp** (`crypt.Encrypt(
 
 | `t` | Chiều | Nội dung |
 |---|---|---|
-| `ready` | nhận → gửi | Đã kiểm tra thư mục đích, dung lượng, đường dẫn; sẵn sàng nhận |
-| `progress` | nhận → gửi | `{"files":n,"bytes":m}`, gửi tối đa 2 lần/giây (để N hiện tiến độ từng người) |
+| `ready` | nhận → gửi | Đã kiểm tra thư mục đích, dung lượng, đường dẫn; sẵn sàng nhận. Thêm `{"rid":"<32 hex>","resume":[{"idx":i,"ok":bool,"gap":g}]}`: mã người nhận cố định qua các lần chạy (D5) và phần đã có của từng file (`gap` là bội của `ChunkSize`, hoặc bằng kích thước nếu đã ghi đủ mà chưa kiểm băm). Sau khi 1-1 hỏng: thêm `"reason":"direct-failed"` (D22). Sau lệnh `hub`: gửi lại `ready` không có `reason` |
+| `progress` | nhận → gửi | `{"bytes":m}`, gửi tối đa 2 lần/giây (để N hiện tiến độ từng người) |
+| `direct` | gửi → nhận | `{"secret":"<code croc 1-1>"}`: người gửi đã `STOP` người này và đã chạy croc 1-1; người nhận chạy `croc` với code đó (plan-v2 D20–D22) |
+| `hub` | gửi → nhận | `{}`: người gửi đã hủy croc 1-1 của người này (đi qua relay, hoặc không nhanh hơn hub; plan-v2 D25). Người nhận hủy tiến trình croc con, lưu tệp trạng thái, gửi lại `ready{rid, resume}`; người gửi `START(k)` từ điểm nối lại. Người đó ở hub tới hết lượt |
 | `done` | nhận → gửi | `{"ok":true,"bytes":m,"token":"<doneToken>"}` khi xong và băm khớp. Người gửi chỉ tính là xong khi `token` đúng (`multisession.CheckDoneToken`), nếu không thì coi người đó lỗi |
 | `fail` | nhận → gửi | `{"reason":"hash-mismatch" \| "disk-full" \| "write-error" \| "..."}` |
 | `reject` | gửi → nhận | `{"reason":"auth" \| "refused" \| "locked" \| "busy"}` |
 
-Người gửi bắt đầu truyền khi đủ `N` người đã `ready` hoặc khi người dùng nhấn Enter (chỉ với
-những người đã `ready`).
+Mọi thông điệp trong bảng dùng **một** kiểu Go: `multiwire.Control` (`src/multiwire/control.go`),
+với hằng tên `ControlReady`, ... Không có phòng chờ (plan-v2 D1): người gửi tải lên ngay, và gửi
+`START` cho từng người sau `ready` của người đó.
 
 ### 3.5 Chống làm phiền ở phía người gửi (`multisession`/`multisend`)
 
@@ -200,6 +215,11 @@ Mối đe dọa là code bị lộ. Không dùng IP để chặn; người gửi
 
 ## 4. Khối dữ liệu (nằm trong `DATA`)
 
+- **Đánh số bản ghi** (plan-v2): file `j` là `ceil(size_j / ChunkSize)` bản ghi chunk rồi 1 bản ghi
+  kết thúc file (file rỗng chỉ có bản ghi kết thúc); sau file cuối là 1 bản ghi kết thúc tất cả.
+  Mọi chunk trừ chunk cuối của file dài **đúng** `ChunkSize` (người gửi đọc bằng `io.ReadFull`).
+  `multiwire.RecordIndex(sizes, fileIdx, offset)` là chỗ **duy nhất** đổi vị trí file ra số bản
+  ghi; không ai tự đếm.
 - Mã hóa **một lần** bằng `dataKey` với **AES-256-GCM**: `crypt.NewAESGCM(dataKey)` rồi
   `crypt.EncryptAEADTo(dst, plaintext, aead)`. Gói trên dây là `nonce(12) | bản mã | thẻ(16)`,
   với nonce ngẫu nhiên do hàm này tự sinh.
@@ -282,12 +302,15 @@ func DecodeRecord(b []byte) (kind uint8, chunk *ChunkRecord, fileEnd *FileEndRec
 // Conn là bí danh của multiwire.Conn (cùng một kiểu, không phải bản sao).
 type Conn = multiwire.Conn
 
-// Trường bằng 0 thì New dùng mặc định (DefaultMaxReceivers, DefaultQueueBytes,
-// DefaultStallTimeout).
+// Trường bằng 0 thì New dùng mặc định (DefaultMaxReceivers, DefaultStallTimeout,
+// DefaultStatsInterval, ...).
 type Config struct {
-    MaxReceivers int           // mặc định 16, tối đa 255, đặt bằng --multi-max-receivers
-    QueueBytes   int           // mặc định 8 MB mỗi người nhận
-    StallTimeout time.Duration // mặc định 30s
+    MaxReceivers  int               // mặc định 16, tối đa 255, đặt bằng --multi-max-receivers
+    StallTimeout  time.Duration     // mặc định 30s, --multi-stall-timeout
+    PingInterval  time.Duration     // mặc định 15s
+    IdleTimeout   time.Duration     // mặc định 60s
+    StatsInterval time.Duration     // mặc định 2s
+    Spool         multispool.Config // Dir rỗng = DefaultSpoolDir() (dùng chung, không dọn khi khởi động)
 }
 
 type Hub struct { /* ... */ }

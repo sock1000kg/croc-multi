@@ -13,17 +13,18 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisession"
+	"github.com/schollz/croc/v11/src/multispool"
 	"github.com/schollz/croc/v11/src/multiwire"
 )
 
 // memoryRoom is an in-memory hub room plus a helper to join it.
 func memoryRoom(t *testing.T, ctx context.Context, maxReceivers int) func(multiwire.Role) (*multisession.Link, error) {
 	t.Helper()
-	hub := multihub.New(multihub.Config{MaxReceivers: maxReceivers, QueueBytes: 8 << 20, StallTimeout: time.Second})
+	hub := multihub.New(multihub.Config{MaxReceivers: maxReceivers, StallTimeout: time.Second, Spool: multispool.Config{Dir: t.TempDir()}})
 	return func(role multiwire.Role) (*multisession.Link, error) {
 		c, s := multihub.Pipe()
 		go hub.Serve("multi:test", s)
-		l, e := multisession.NewLink(ctx, c, role, maxReceivers)
+		l, e := multisession.NewLink(ctx, c, role, maxReceivers, 0)
 		if e != nil {
 			return nil, e
 		}
@@ -101,6 +102,10 @@ func TestSendReportsProgressEvents(t *testing.T) {
 			}
 		case "ready":
 			names[p.Name] = true
+		case "started":
+			if p.ID < 2 || p.Total != total || p.Route != "hub" || p.Started.IsZero() {
+				t.Errorf("started = %+v", p)
+			}
 		case "sending":
 			if p.ID != 0 || p.Total != total {
 				t.Errorf("sending = %+v, want ID 0 and Total %d", p, total)
@@ -111,7 +116,7 @@ func TestSendReportsProgressEvents(t *testing.T) {
 			}
 		}
 	}
-	for state, want := range map[string]int{"joined": 2, "ready": 2, "sending": 1, "done": 2, "uploaded": 1} {
+	for state, want := range map[string]int{"joined": 2, "ready": 2, "sending": 1, "started": 2, "done": 2, "uploaded": 1} {
 		if count[state] != want {
 			t.Errorf("%d %q events, want %d (all: %v)", count[state], state, want, count)
 		}
@@ -262,9 +267,14 @@ func TestSendRejectsDoneWithoutToken(t *testing.T) {
 	}
 	session := multisession.Session{DataKey: bytes.Repeat([]byte{5}, 32), ChunkSize: multiwire.ChunkSize,
 		Files: []multisession.FileEntry{{Idx: 0, Path: "file", Size: int64(len(data))}}, TotalSize: int64(len(data))}
+	failed := make(chan string, 1)
 	sent := make(chan error, 1)
 	go func() {
-		sent <- sendSession(ctx, sender, "room-correct-words", session, SendOptions{Files: []string{source}, Receivers: 1})
+		sent <- sendSession(ctx, sender, "room-correct-words", session, SendOptions{Files: []string{source}, Receivers: 1, Progress: func(p PeerProgress) {
+			if p.State == "failed" {
+				failed <- p.Reason
+			}
+		}})
 	}()
 	l, err := connect(multiwire.RoleReceiver)
 	if err != nil {
@@ -288,7 +298,16 @@ func TestSendRejectsDoneWithoutToken(t *testing.T) {
 			}
 		}
 	}()
-	if e := <-sent; e == nil || !strings.Contains(e.Error(), "done without a valid token") {
-		t.Fatalf("sendSession = %v, want the missing-token error", e)
+	select {
+	case reason := <-failed:
+		if !strings.Contains(reason, "valid token") {
+			t.Fatal(reason)
+		}
+	case <-ctx.Done():
+		t.Fatal("no token failure reported")
+	}
+	cancel()
+	if err := <-sent; err == nil {
+		t.Fatal("unfinished slot counted as done")
 	}
 }

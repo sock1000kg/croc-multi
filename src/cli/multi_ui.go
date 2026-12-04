@@ -38,20 +38,23 @@ type sendUI struct {
 	start    time.Time // the upload began; zero while in the lobby
 	uploaded int64     // ciphertext bytes sent to the hub, known at "uploaded"
 
-	lineOpen  bool      // the progress line is on screen, not ended by a newline
-	lastPlain time.Time // last plain progress line (no tty)
-	stopped   bool      // finish ran; later events are ignored
-	quit      chan struct{}
-	ticker    sync.WaitGroup
+	paused        bool
+	deferredLines []string
+	lineOpen      bool      // the progress line is on screen, not ended by a newline
+	lastPlain     time.Time // last plain progress line (no tty)
+	stopped       bool      // finish ran; later events are ignored
+	quit          chan struct{}
+	ticker        sync.WaitGroup
 }
 
 // peerView is what the sender knows about one receiver.
 type peerView struct {
-	id     uint16
-	name   string // sanitized by multisession; "" until ready
-	addr   string // IP from MEMBER_JOINED
-	state  string // joined, ready, receiving, done, failed, left
-	reason string
+	receiverID string
+	id         uint16
+	name       string // sanitized by multisession; "" until ready
+	addr       string // IP from MEMBER_JOINED
+	state      string // joined, ready, receiving, done, failed, left
+	reason     string
 
 	ready   bool         // got the dataKey and said ready
 	bytes   int64        // plaintext bytes it reported written
@@ -122,7 +125,7 @@ func (u *sendUI) update(p multisend.PeerProgress) {
 	switch p.State {
 	case "sending":
 		u.start, u.total = now, p.Total
-		u.event(fmt.Sprintf("Bắt đầu gửi %s cho %d người nhận", formatSize(p.Total), u.readyCount()))
+		u.event(fmt.Sprintf("Bắt đầu gửi %s cho %d người nhận", formatSize(p.Total), u.want))
 		return
 	case "uploaded":
 		u.uploaded = p.Bytes
@@ -152,6 +155,15 @@ func (u *sendUI) update(p multisend.PeerProgress) {
 		delete(u.peers, p.ID)
 		u.event(fmt.Sprintf("[%d] %s bị loại: %s", v.id, v.label(), rejectReasonVI(p.Reason)))
 	case "ready":
+		if p.ReceiverID != "" {
+			// A rejoin has a new hub member ID but contributes one summary row.
+			for id, old := range u.peers {
+				if id != p.ID && old.receiverID == p.ReceiverID {
+					delete(u.peers, id)
+				}
+			}
+			v.receiverID = p.ReceiverID
+		}
 		v.state, v.ready = "ready", true
 		// Not "starting" even at want/want: the lobby may still apply a
 		// queued leave and keep waiting. "sending" says when it starts.
@@ -216,8 +228,29 @@ func (u *sendUI) sample(v *peerView, bytes int64, now time.Time) {
 	}
 }
 
-// event prints one line, keeping the progress line below it.
+func (u *sendUI) pause() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.clearLine()
+	u.paused = true
+}
+
+func (u *sendUI) resume() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.paused = false
+	for _, line := range u.deferredLines {
+		fmt.Fprintln(u.w, line)
+	}
+	u.deferredLines = nil
+	u.drawProgress()
+}
+
 func (u *sendUI) event(line string) {
+	if u.paused {
+		u.deferredLines = append(u.deferredLines, line)
+		return
+	}
 	u.clearLine()
 	fmt.Fprintln(u.w, line)
 	u.drawProgress()
@@ -234,7 +267,7 @@ func (u *sendUI) clearLine() {
 // drawProgress (re)draws the live line while the upload runs: in place on a
 // terminal, every sendUIPlainEvery as its own line otherwise.
 func (u *sendUI) drawProgress() {
-	if u.start.IsZero() || u.stopped {
+	if u.start.IsZero() || u.stopped || u.paused {
 		return
 	}
 	line := u.progressLine()
@@ -340,13 +373,16 @@ func (u *sendUI) finish(sendErr error) {
 			slowest = v
 		}
 	}
+	if sendErr != nil {
+		last = end
+	}
 	seconds := last.Sub(u.start).Seconds()
 	ratio := 0.0
 	if u.total > 0 {
 		ratio = float64(u.uploaded) / float64(u.total)
 	}
 	summary := fmt.Sprintf("Tóm tắt: %d/%d xong. Tải lên %s (%.3fx) trong %.2f s (%.1f Mbit/s)",
-		done, len(ended), formatSize(u.uploaded), ratio, seconds, mbitPerSec(u.total, seconds))
+		done, u.want, formatSize(u.uploaded), ratio, seconds, mbitPerSec(u.total, seconds))
 	if slowest != nil && len(ended) > 1 {
 		summary += fmt.Sprintf("; chậm nhất [%d]", slowest.id)
 	}
@@ -366,7 +402,7 @@ func (u *sendUI) finish(sendErr error) {
 			v.id, benchToken(v.name), v.bytes, s, mbitPerSec(v.bytes, s), result)
 	}
 	fmt.Fprintf(u.w, "bench: role=send n=%d done=%d bytes=%d uploaded=%d ratio=%.3f seconds=%.2f mbps=%.1f\n",
-		len(ended), done, u.total, u.uploaded, ratio, seconds, mbitPerSec(u.total, seconds))
+		u.want, done, u.total, u.uploaded, ratio, seconds, mbitPerSec(u.total, seconds))
 }
 
 func (u *sendUI) readyCount() int {

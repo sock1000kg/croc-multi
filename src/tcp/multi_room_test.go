@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/schollz/croc/v11/src/comm"
+	"github.com/schollz/croc/v11/src/multihub"
+	"github.com/schollz/croc/v11/src/multispool"
 )
 
 // startMultiRelay runs a relay on a random local port and returns its address.
@@ -16,7 +18,12 @@ func startMultiRelay(t *testing.T) string {
 	listener := newTrackedListener(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	go func() { _ = RunWithListener(listener, "pass123", WithCtx(ctx), WithLogLevel("error")) }()
+	// The hub's buffer lives in this test's temp dir, so a room still open
+	// when the test ends leaves nothing in the shared default dir.
+	hub := multihub.New(multihub.Config{Spool: multispool.Config{Dir: t.TempDir()}})
+	go func() {
+		_ = RunWithListener(listener, "pass123", WithCtx(ctx), WithLogLevel("error"), WithMultiHub(hub))
+	}()
 	address := listener.Addr().String()
 	waitForRelayPort(t, address)
 	return address
@@ -32,7 +39,12 @@ func joinMulti(t *testing.T, address, room string, role byte) (*comm.Comm, []byt
 		t.Fatalf("relay handshake: %v", err)
 	}
 	t.Cleanup(c.Close)
-	join := []byte{1, 0, 0, 0, 0, 0, 1, role, 2} // header (6 bytes) + JOIN payload
+	// header (6 bytes) + JOIN payload: version | role, and for the sender
+	// maxReceivers u8 | totalSize u64 (multiwire/join.go).
+	join := []byte{1, 0, 0, 0, 0, 0, 1, role}
+	if role == 1 {
+		join = append(join, 2, 0, 0, 0, 0, 0, 0, 0, 0)
+	}
 	if err := c.Send(join); err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +68,11 @@ func TestRelayHandsMultiRoomsToHub(t *testing.T) {
 		t.Fatalf("receiver got frame type %d, want JOIN_ACK", ack[0])
 	}
 
+	// START the receiver (member 2): the hub streams DATA only to started
+	// receivers. Payload: memberID u16 | fromRecord u64.
+	if err := sender.Send([]byte{10, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
 	// DATA from the sender reaches the receiver through the real relay.
 	data := []byte{6, 0, 0, 0, 0, 0, 'h', 'i'}
 	if err := sender.Send(data); err != nil {
