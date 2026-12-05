@@ -4,8 +4,8 @@
 Reads BENCH_DIR/results.csv and, if present, BENCH_DIR/adjust.csv: hand
 corrections "round,slot,seconds,note" that replace one receiver's measured
 time (for example a receiver that joined late for a reason outside the
-bench). The raw results stay untouched; every correction is listed under the
-table.
+bench), or mark it failed with seconds "failed". The raw results stay
+untouched; every correction is listed under the table.
 
 A run in which any receiver failed is left out of that case's medians and
 counted as failed: the group time of the others would understate it.
@@ -26,9 +26,12 @@ if os.path.exists(adjust_path):
             if r["round"] == a["round"] and r["slot"] == a["slot"]:
                 notes.append(
                     f"round {r['round']} ({r['case']}, {r['method']}) r{r['slot']}: "
-                    f"{r['seconds']} s -> {a['seconds']} s: {a['note']}"
+                    f"{r['seconds']} s -> {a['seconds'] + (' s' if a['seconds'] != 'failed' else '')}: {a['note']}"
                 )
-                r["seconds"] = a["seconds"]
+                if a["seconds"] == "failed":
+                    r["ok"] = "no"
+                else:
+                    r["seconds"] = a["seconds"]
 
 cases = []
 for r in rows:
