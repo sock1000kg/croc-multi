@@ -35,6 +35,8 @@ type Stats struct {
 	Resumed int64         // bytes already on disk from an earlier run
 	Elapsed time.Duration // 0 if no DATA arrived
 	Direct  bool          // finished over croc 1-1
+	Route   string        // where the run ended: "hub" or "1-1" ("" = hub)
+	Path    string        // on 1-1: the child's path (lan, direct, derp, relay), "" if not known
 	kept    bool          // partial files and sidecar kept: re-running resumes
 }
 
@@ -182,7 +184,8 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 			return err
 		}
 		written = receiver.received
-		status("Quay lại nhận qua relay")
+		stats.Route, stats.Path = "hub", ""
+		status("Quay lại nhận qua hub")
 		return ready(reason)
 	}
 	// rejected handles the sender's refusal after "ready" (e.g. "locked": every
@@ -196,6 +199,7 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 		return fmt.Errorf("session rejected: %s", c.Reason)
 	}
 	var childDone <-chan struct{} // child.done while croc 1-1 runs
+	var childPaths <-chan string  // child.paths while croc 1-1 runs
 	lastProgress := time.Time{}
 	for {
 		select {
@@ -265,20 +269,30 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 				if started.IsZero() {
 					started = time.Now()
 				}
+				stats.Route, stats.Path = "1-1", ""
 				status("Chuyển sang nhận qua croc 1-1")
 				child = startDirect(loopCtx, cfg.direct, c.Secret, outDir, directRetries, cfg.retryDelay)
-				childDone = child.done
+				childDone, childPaths = child.done, child.paths
 			case c.Type == multiwire.ControlHub && receiver == nil:
 				child.stop()
-				child, childDone = nil, nil
+				child, childDone, childPaths = nil, nil, nil
 				if err = toHub(""); err != nil {
 					return stats, err
 				}
 			}
 
+		case path := <-childPaths:
+			stats.Path = path
+			status("croc 1-1 đi qua " + PathLabel(path))
+
 		case <-childDone:
+			if ctx.Err() != nil {
+				// Ctrl+C ended the child too: not a croc 1-1 failure, so no
+				// switch back to the hub. The deferred stats count its bytes.
+				return stats, ctx.Err()
+			}
 			childErr := child.err
-			child, childDone = nil, nil
+			child, childDone, childPaths = nil, nil, nil
 			if childErr != nil {
 				if err = toHub(multiwire.ReasonDirectFailed); err != nil {
 					return stats, err

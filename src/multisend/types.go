@@ -41,7 +41,8 @@ type SendOptions struct {
 //	ready      authenticated and ready; Name is its sanitized --name
 //	started    START sent for this connection, Route, Started and Total set;
 //	           sent again with the new Route when the receiver moves between
-//	           the hub and croc 1-1 (V1d, D23–D25)
+//	           the hub and croc 1-1 (V1d, D23–D26); Reason says why
+//	           (Reason* constants), "" when nothing moved it
 //	receiving  Bytes = plaintext bytes it has written so far (on 1-1: what
 //	           the croc child sent, multidirect.Status.Bytes, with Path)
 //	done       finished, every hash matched

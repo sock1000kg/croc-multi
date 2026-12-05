@@ -73,6 +73,16 @@ const (
 	moveLAN                   // D26: same public IP as the sender; back to the hub unless it took the LAN
 )
 
+// Why a receiver changed route: PeerProgress.Reason on "started".
+const (
+	ReasonSameNetwork = "same-network"  // D26: to 1-1, it shares the sender's public IP
+	ReasonFaster      = "faster"        // D23: to 1-1, predicted faster than the hub
+	ReasonRouteDirect = "route-direct"  // to 1-1 because of --route direct
+	ReasonSlower      = "slower"        // D25/D26: back to the hub, 1-1 measured slower
+	ReasonNotLAN      = "not-lan"       // D26: back to the hub, the child did not take the LAN
+	ReasonFailed      = "direct-failed" // D22: back to the hub, croc 1-1 failed
+)
+
 // moveDirect moves sl to croc 1-1: STOP its hub stream, start the croc child
 // first (D22: a croc receiver without a sender gives up after ~5 s), then
 // tell the receiver the secret.
@@ -123,7 +133,11 @@ func (s *sendCoordinator) moveDirect(sl *slot, kind moveKind) error {
 		sl.hubRateBefore = rate
 		s.checking, s.checkAt = sl, time.Now().Add(checkAfter)
 	}
-	s.report(PeerProgress{ID: sl.member, State: "started", Route: RouteDirect, Total: s.session.TotalSize, Started: sl.started})
+	reason := map[moveKind]string{moveLAN: ReasonSameNetwork, moveRate: ReasonFaster}[kind]
+	if kind == moveFixed && s.mode == RouteModeDirect {
+		reason = ReasonRouteDirect
+	}
+	s.report(PeerProgress{ID: sl.member, State: "started", Route: RouteDirect, Total: s.session.TotalSize, Started: sl.started, Reason: reason})
 	return nil
 }
 
@@ -149,8 +163,9 @@ func (s *sendCoordinator) onChild(e childEvent) {
 
 // moveBack (D25) cancels the croc child and tells the receiver to come back;
 // its ready{resume} then restarts the hub stream (backToHub).
-func (s *sendCoordinator) moveBack(sl *slot) error {
+func (s *sendCoordinator) moveBack(sl *slot, reason string) error {
 	sl.stopChild()
+	sl.backReason = reason
 	if sl.member == 0 {
 		return nil // it left; a rejoin is handled as a new join
 	}
@@ -183,7 +198,12 @@ func (s *sendCoordinator) backToHub(id uint16, sl *slot, msg multiwire.Control) 
 	if err = s.link.Send(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(id, k)}); err != nil {
 		return err
 	}
-	s.report(PeerProgress{ID: id, State: "started", Route: RouteHub, Total: s.session.TotalSize, Started: sl.started})
+	reason := sl.backReason
+	if msg.Reason == multiwire.ReasonDirectFailed {
+		reason = ReasonFailed
+	}
+	sl.backReason = ""
+	s.report(PeerProgress{ID: id, State: "started", Route: RouteHub, Total: s.session.TotalSize, Started: sl.started, Reason: reason})
 	return nil
 }
 
@@ -224,7 +244,7 @@ func (s *sendCoordinator) checkLAN(now time.Time) error {
 			continue
 		}
 		if sl.path != "lan" && sl.path != "direct" {
-			if err := s.moveBack(sl); err != nil {
+			if err := s.moveBack(sl, ReasonNotLAN); err != nil {
 				return err
 			}
 			continue
@@ -242,7 +262,7 @@ func (s *sendCoordinator) checkLAN(now time.Time) error {
 	if slowest != nil && !now.Before(s.nextLANReturn) {
 		slowest.lanBack = true
 		s.nextLANReturn = now.Add(checkAfter)
-		if err := s.moveBack(slowest); err != nil {
+		if err := s.moveBack(slowest, ReasonSlower); err != nil {
 			return err
 		}
 		returned = true
@@ -284,7 +304,7 @@ func (s *sendCoordinator) tick(now time.Time) error {
 		s.checking = nil
 		rate, _ := sl.directMeter.rate()
 		if sl.route == RouteDirect && !sl.done && !keepDirect(rate, sl.hubRateBefore) {
-			if err := s.moveBack(sl); err != nil {
+			if err := s.moveBack(sl, ReasonSlower); err != nil {
 				return err
 			}
 		}

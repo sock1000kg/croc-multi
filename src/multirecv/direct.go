@@ -20,11 +20,12 @@ import (
 )
 
 // DirectFunc runs croc 1-1 as a receiver with secret into outDir and returns
-// when the child exits (nil only for exit 0) or ctx is cancelled. onBytes
-// gets the file bytes this child has written so far (from its status file),
-// for the bench line of a run that ends while croc 1-1 runs. The CLI passes
-// multidirect.Receive; tests pass a fake.
-type DirectFunc func(ctx context.Context, secret, outDir string, onBytes func(int64)) error
+// when the child exits (nil only for exit 0) or ctx is cancelled. onStatus
+// gets the child's path (lan, direct, derp, relay; "" while croc negotiates)
+// and the file bytes it has written so far, from its status file: for the
+// receiver's output and the bench line of a run that ends while croc 1-1
+// runs. The CLI passes multidirect.Receive; tests pass a fake.
+type DirectFunc func(ctx context.Context, secret, outDir string, onStatus func(path string, bytes int64)) error
 
 // Retries of a failed croc 1-1 child before going back to the hub (D22).
 const (
@@ -42,6 +43,7 @@ type directRun struct {
 	done   chan struct{} // closed when the run has ended; err is then set
 	err    error
 	bytes  atomic.Int64 // file bytes written by every attempt so far
+	paths  chan string  // each new path the child reports (dropped if nobody reads)
 }
 
 // startDirect runs run in the background, retrying a failure up to retries
@@ -50,7 +52,7 @@ type directRun struct {
 // it; the result is then ctx's error.
 func startDirect(ctx context.Context, run DirectFunc, secret, outDir string, retries int, delay time.Duration) *directRun {
 	ctx, cancel := context.WithCancel(ctx)
-	d := &directRun{cancel: cancel, done: make(chan struct{})}
+	d := &directRun{cancel: cancel, done: make(chan struct{}), paths: make(chan string, 4)}
 	go func() {
 		defer close(d.done)
 		if run == nil {
@@ -58,11 +60,21 @@ func startDirect(ctx context.Context, run DirectFunc, secret, outDir string, ret
 			return
 		}
 		var err error
+		lastPath := ""
 		for attempt := 0; ; attempt++ {
 			// Each retry resumes, so its child counts only new bytes.
 			before := d.bytes.Load()
-			onBytes := func(n int64) { d.bytes.Store(before + n) }
-			if err = run(ctx, secret, outDir, onBytes); err == nil || ctx.Err() != nil || attempt == retries {
+			onStatus := func(path string, n int64) {
+				d.bytes.Store(before + n)
+				if path != "" && path != lastPath {
+					lastPath = path
+					select {
+					case d.paths <- path:
+					default:
+					}
+				}
+			}
+			if err = run(ctx, secret, outDir, onStatus); err == nil || ctx.Err() != nil || attempt == retries {
 				break
 			}
 			timer := time.NewTimer(delay)

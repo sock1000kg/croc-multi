@@ -103,8 +103,9 @@ type slot struct {
 	// not counted in direct and does not freeze x: LAN traffic does not use
 	// the sender's upload. lanCheckAt is when to check that it took the LAN.
 	sameNet    bool
-	lanTried   bool // a same-network move was tried already (at most once)
-	lanBack    bool // came back from the LAN for speed: its hub rate is D26's reference
+	lanTried   bool   // a same-network move was tried already (at most once)
+	lanBack    bool   // came back from the LAN for speed: its hub rate is D26's reference
+	backReason string // why moveBack sent it to the hub, reported on its next "started"
 	lanCheckAt time.Time
 }
 

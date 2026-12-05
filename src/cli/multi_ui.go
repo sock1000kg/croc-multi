@@ -187,9 +187,13 @@ func (u *sendUI) update(p multisend.PeerProgress) {
 		}
 		prev := v.route
 		v.route, v.path = p.Route, p.Path
-		if prev != "" && prev != p.Route {
+		switch {
+		case prev != "" && prev != p.Route:
 			v.samples = nil // the speed on the old route says nothing about the new one
-			u.event(fmt.Sprintf("[%d] %s chuyển sang %s ở %s", v.id, v.label(), routeVI(p.Route), u.percent(v.bytes)))
+			u.event(fmt.Sprintf("[%d] %s chuyển sang %s ở %s%s", v.id, v.label(), routeVI(p.Route), u.percent(v.bytes), reasonVI(p.Reason)))
+		case prev == "" && p.Route == multisend.RouteDirect:
+			// Straight to 1-1 on joining (D26, --route direct).
+			u.event(fmt.Sprintf("[%d] %s nhận qua %s%s", v.id, v.label(), routeVI(p.Route), reasonVI(p.Reason)))
 		}
 	case "receiving":
 		u.sample(v, p.Bytes, now)
@@ -433,8 +437,8 @@ func (u *sendUI) finish(sendErr error) {
 		if result != "done" && result != "left" {
 			result = "failed"
 		}
-		fmt.Fprintf(u.w, "bench: role=send-peer id=%d name=%s route=%s bytes=%d seconds=%.2f mbps=%.1f result=%s\n",
-			v.id, benchToken(v.name), v.benchRoute(), v.bytes, s, mbitPerSec(v.bytes, s), result)
+		fmt.Fprintf(u.w, "bench: role=send-peer id=%d name=%s route=%s path=%s bytes=%d seconds=%.2f mbps=%.1f result=%s\n",
+			v.id, benchToken(v.name), v.benchRoute(), v.benchPath(), v.bytes, s, mbitPerSec(v.bytes, s), result)
 	}
 	fmt.Fprintf(u.w, "bench: role=send n=%d done=%d bytes=%d uploaded=%d ratio=%.3f seconds=%.2f mbps=%.1f\n",
 		u.want, done, u.total, u.uploaded, ratio, seconds, mbitPerSec(u.total, seconds))
@@ -494,6 +498,31 @@ func (v *peerView) benchRoute() string {
 		return string(multisend.RouteHub)
 	}
 	return string(v.route)
+}
+
+// benchPath is croc's path on 1-1 (lan, direct, derp, relay), or "-" on the
+// hub or while it is not known.
+func (v *peerView) benchPath() string {
+	if v.route == multisend.RouteDirect && v.path != "" {
+		return v.path
+	}
+	return "-"
+}
+
+// reasonVI is " (why)" for a route change, or "" without a reason.
+func reasonVI(reason string) string {
+	why := map[string]string{
+		multisend.ReasonSameNetwork: "cùng mạng với người gửi",
+		multisend.ReasonFaster:      "1-1 dự kiến nhanh hơn hub",
+		multisend.ReasonRouteDirect: "--route direct",
+		multisend.ReasonSlower:      "1-1 chậm hơn hub",
+		multisend.ReasonNotLAN:      "1-1 không đi được LAN",
+		multisend.ReasonFailed:      "croc 1-1 lỗi",
+	}[reason]
+	if why == "" {
+		return ""
+	}
+	return " (" + why + ")"
 }
 
 func routeVI(r multisend.Route) string {

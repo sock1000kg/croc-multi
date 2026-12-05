@@ -303,6 +303,9 @@ func TestRouteDirectMovesEveryone(t *testing.T) {
 		if started.Route != RouteDirect {
 			t.Fatalf("route %q, want 1-1", started.Route)
 		}
+		if started.Reason != ReasonRouteDirect {
+			t.Fatalf("reason %q, want %q", started.Reason, ReasonRouteDirect)
+		}
 		c := r.expect(multiwire.ControlDirect)
 		if c.Secret == "" {
 			t.Fatal("direct without a secret")
@@ -345,8 +348,8 @@ func TestDirectFailedBackToHub(t *testing.T) {
 	r.expect(multiwire.ControlDirect)
 	r.send(multiwire.Control{Type: multiwire.ControlReady, ReceiverID: fmt.Sprintf("%032x", 1), Reason: multiwire.ReasonDirectFailed,
 		Resume: []multiwire.FileResume{{Idx: 0, FirstGap: 2 * multiwire.ChunkSize}}})
-	if p := f.wait("started", id); p.Route != RouteHub {
-		t.Fatalf("route %q after direct-failed", p.Route)
+	if p := f.wait("started", id); p.Route != RouteHub || p.Reason != ReasonFailed {
+		t.Fatalf("route %q after direct-failed (reason %q)", p.Route, p.Reason)
 	}
 	<-child.stopped
 	c := <-r.data
@@ -402,16 +405,16 @@ func TestAutoMovesSlowReceiverAndBack(t *testing.T) {
 			}
 		}
 	}()
-	if p := f.wait("started", id); p.Route != RouteDirect {
-		t.Fatalf("second route %q, want 1-1", p.Route)
+	if p := f.wait("started", id); p.Route != RouteDirect || p.Reason != ReasonFaster {
+		t.Fatalf("second route %q, want 1-1 (reason %q)", p.Route, p.Reason)
 	}
 	<-moved
 	child.waitSecret(t, "")
 	r.expect(multiwire.ControlHub)
 	<-child.stopped
 	r.send(multiwire.Control{Type: multiwire.ControlReady, ReceiverID: fmt.Sprintf("%032x", 1)})
-	if p := f.wait("started", id); p.Route != RouteHub {
-		t.Fatalf("route after the check %q, want hub", p.Route)
+	if p := f.wait("started", id); p.Route != RouteHub || p.Reason != ReasonSlower {
+		t.Fatalf("route after the check %q, want hub (reason %q)", p.Route, p.Reason)
 	}
 	// Drain what was queued before the move, then read the restart from 0.
 	for c := range r.data {
@@ -510,8 +513,8 @@ func TestSameNetworkMovesToLAN(t *testing.T) {
 		t.Fatalf("receiver on another network: route %q, want hub", p.Route)
 	}
 	near := f.joinFrom(1, "203.0.113.7:51000")
-	if p := f.wait("started", near.link.MemberID()); p.Route != RouteDirect {
-		t.Fatalf("receiver on the sender's network: route %q, want 1-1", p.Route)
+	if p := f.wait("started", near.link.MemberID()); p.Route != RouteDirect || p.Reason != ReasonSameNetwork {
+		t.Fatalf("receiver on the sender's network: route %q, want 1-1 (reason %q)", p.Route, p.Reason)
 	}
 	c := near.expect(multiwire.ControlDirect)
 	child.waitSecret(t, c.Secret)
@@ -546,15 +549,15 @@ func TestSameNetworkWrongGuessBackToHub(t *testing.T) {
 
 	r := f.joinFrom(1, "203.0.113.7:51000")
 	id := r.link.MemberID()
-	if p := f.wait("started", id); p.Route != RouteDirect {
-		t.Fatalf("route %q, want 1-1", p.Route)
+	if p := f.wait("started", id); p.Route != RouteDirect || p.Reason != ReasonSameNetwork {
+		t.Fatalf("route %q, want 1-1 (reason %q)", p.Route, p.Reason)
 	}
 	r.expect(multiwire.ControlDirect)
 	r.expect(multiwire.ControlHub)
 	<-child.stopped
 	r.send(multiwire.Control{Type: multiwire.ControlReady, ReceiverID: fmt.Sprintf("%032x", 1)})
-	if p := f.wait("started", id); p.Route != RouteHub {
-		t.Fatalf("route after the check %q, want hub", p.Route)
+	if p := f.wait("started", id); p.Route != RouteHub || p.Reason != ReasonNotLAN {
+		t.Fatalf("route after the check %q, want hub (reason %q)", p.Route, p.Reason)
 	}
 	r.readAll(0)
 	r.done()
@@ -579,15 +582,15 @@ func TestSameNetworkSlowLANBackToHub(t *testing.T) {
 
 	r := f.joinFrom(1, "203.0.113.7:51000")
 	id := r.link.MemberID()
-	if p := f.wait("started", id); p.Route != RouteDirect {
-		t.Fatalf("route %q, want 1-1", p.Route)
+	if p := f.wait("started", id); p.Route != RouteDirect || p.Reason != ReasonSameNetwork {
+		t.Fatalf("route %q, want 1-1 (reason %q)", p.Route, p.Reason)
 	}
 	r.expect(multiwire.ControlDirect)
 	r.expect(multiwire.ControlHub)
 	<-child.stopped
 	r.send(multiwire.Control{Type: multiwire.ControlReady, ReceiverID: fmt.Sprintf("%032x", 1)})
-	if p := f.wait("started", id); p.Route != RouteHub {
-		t.Fatalf("route after the check %q, want hub", p.Route)
+	if p := f.wait("started", id); p.Route != RouteHub || p.Reason != ReasonSlower {
+		t.Fatalf("route after the check %q, want hub (reason %q)", p.Route, p.Reason)
 	}
 	r.readAll(0)
 	r.done()

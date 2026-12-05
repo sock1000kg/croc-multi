@@ -91,15 +91,15 @@ func Receive(ctx context.Context, o Options, onStatus func(Status)) error {
 
 // ReceiveFunc adapts Receive to multirecv.DirectFunc, with the relay settings
 // of base.
-func ReceiveFunc(base Options) func(ctx context.Context, secret, outDir string, onBytes func(int64)) error {
-	return func(ctx context.Context, secret, outDir string, onBytes func(int64)) error {
+func ReceiveFunc(base Options) func(ctx context.Context, secret, outDir string, onStatus func(path string, bytes int64)) error {
+	return func(ctx context.Context, secret, outDir string, onStatus func(path string, bytes int64)) error {
 		o := base
 		o.Secret, o.OutDir = secret, outDir
-		var onStatus func(Status)
-		if onBytes != nil {
-			onStatus = func(s Status) { onBytes(s.Bytes) }
+		var report func(Status)
+		if onStatus != nil {
+			report = func(s Status) { onStatus(s.Path, s.Bytes) }
 		}
-		return Receive(ctx, o, onStatus)
+		return Receive(ctx, o, report)
 	}
 }
 

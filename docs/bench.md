@@ -21,6 +21,8 @@ Cách tính:
   `Mbit/s = 314 572 800 × 8 / giây / 10⁶`. Số này tính cả 1–2 s bắt tay với relay.
 - multi-send lấy từ dòng `bench:`: đồng hồ bắt đầu khi tải lên bắt đầu (không tính phòng chờ).
 - Từ v2, dòng `bench: role=recv` có thêm `resumed=`: số byte đã có trên đĩa từ lần chạy trước.
+- Từ v2, dòng `bench:` của người gửi (`role=send-peer`) và người nhận (`role=recv`) có `route=hub|1-1`
+  và `path=`: đường croc 1-1 đã đi (`lan`, `direct`, `derp`, `relay`), `-` khi ở hub.
   `bytes`, `seconds` và `mbps` chỉ tính lần chạy này, nên khi so tốc độ chỉ dùng lượt có
   `resumed=0`.
 

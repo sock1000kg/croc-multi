@@ -69,8 +69,8 @@ func TestSendUIEventsAndBenchLines(t *testing.T) {
 		"[3] an-pc (198.51.100.7) xong qua hub: 1.38 GiB trong 56.84 s (209.0 Mbit/s)\n",
 		"[2] binh laptop (203.0.113.5) xong qua hub: 1.38 GiB trong 63.12 s (188.2 Mbit/s)\n",
 		"Tóm tắt: 2/2 xong. Tải lên 1.38 GiB (1.001x) trong 63.12 s (188.2 Mbit/s); chậm nhất [2]\n",
-		"bench: role=send-peer id=3 name=an-pc route=hub bytes=1485169722 seconds=56.84 mbps=209.0 result=done\n" +
-			"bench: role=send-peer id=2 name=binh_laptop route=hub bytes=1485169722 seconds=63.12 mbps=188.2 result=done\n" +
+		"bench: role=send-peer id=3 name=an-pc route=hub path=- bytes=1485169722 seconds=56.84 mbps=209.0 result=done\n" +
+			"bench: role=send-peer id=2 name=binh_laptop route=hub path=- bytes=1485169722 seconds=63.12 mbps=188.2 result=done\n" +
 			"bench: role=send n=2 done=2 bytes=1485169722 uploaded=1486955012 ratio=1.001 seconds=63.12 mbps=188.2\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -107,8 +107,12 @@ func TestSendUIRouteColumn(t *testing.T) {
 	if line := u.progressLine(); !strings.HasPrefix(line, "[2] p2 1-1/lan 30% ") {
 		t.Errorf("progress line with the path: %q", line)
 	}
-	u.update(started(3, *now, multisend.RouteDirect, 1000))
-	u.update(started(3, *now, multisend.RouteHub, 1000)) // keepDirect said no (D25)
+	moved := started(3, *now, multisend.RouteDirect, 1000)
+	moved.Reason = multisend.ReasonFaster
+	u.update(moved)
+	back := started(3, *now, multisend.RouteHub, 1000) // keepDirect said no (D25)
+	back.Reason = multisend.ReasonSlower
+	u.update(back)
 	at(time.Second)
 	u.update(multisend.PeerProgress{ID: 2, State: "done"})
 	u.update(multisend.PeerProgress{ID: 3, State: "done"})
@@ -116,11 +120,11 @@ func TestSendUIRouteColumn(t *testing.T) {
 	got := out.String()
 	for _, want := range []string{
 		"[2] p2 (10.0.0.2) chuyển sang croc 1-1 ở 10%\n",
-		"[3] p3 (10.0.0.3) chuyển sang croc 1-1 ở 20%\n",
-		"[3] p3 (10.0.0.3) chuyển sang hub ở 20%\n",
+		"[3] p3 (10.0.0.3) chuyển sang croc 1-1 ở 20% (1-1 dự kiến nhanh hơn hub)\n",
+		"[3] p3 (10.0.0.3) chuyển sang hub ở 20% (1-1 chậm hơn hub)\n",
 		"[2] p2 (10.0.0.2) xong qua 1-1/lan: ",
-		"bench: role=send-peer id=2 name=p2 route=1-1 bytes=1000 seconds=12.00 ",
-		"bench: role=send-peer id=3 name=p3 route=hub bytes=1000 seconds=12.00 ",
+		"bench: role=send-peer id=2 name=p2 route=1-1 path=lan bytes=1000 seconds=12.00 ",
+		"bench: role=send-peer id=3 name=p3 route=hub path=- bytes=1000 seconds=12.00 ",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output lacks %q\n--- output ---\n%s", want, got)
@@ -153,7 +157,7 @@ func TestSendUIReconnectKeepsClock(t *testing.T) {
 		"[2] a (10.0.0.2) mất kết nối ở 40%\n",
 		"[5] a (10.0.0.2) sẵn sàng (1/1)\n",
 		"Tóm tắt: 1/1 xong.",
-		"bench: role=send-peer id=5 name=a route=hub bytes=1000 seconds=10.00 mbps=0.0 result=done\n",
+		"bench: role=send-peer id=5 name=a route=hub path=- bytes=1000 seconds=10.00 mbps=0.0 result=done\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output lacks %q\n--- output ---\n%s", want, got)
@@ -186,7 +190,7 @@ func TestSendUIInterrupted(t *testing.T) {
 		"Tóm tắt: 1/3 xong.",
 		"  [3] p3 (10.0.0.3): bị dừng (Ctrl+C) ở 25%\n",
 		"  1 người nhận chưa vào\n",
-		"bench: role=send-peer id=3 name=p3 route=hub bytes=250 seconds=4.00 mbps=0.0 result=failed\n",
+		"bench: role=send-peer id=3 name=p3 route=hub path=- bytes=250 seconds=4.00 mbps=0.0 result=failed\n",
 		"bench: role=send n=3 done=1 ",
 	} {
 		if !strings.Contains(got, want) {
@@ -217,8 +221,8 @@ func TestSendUIReceiverLostMidTransfer(t *testing.T) {
 		"[3] b (10.0.0.3) mất kết nối ở 40%\n",
 		"Tóm tắt: 1/2 xong.",
 		"  [3] b (10.0.0.3): mất kết nối (disconnected) ở 40%\n",
-		"bench: role=send-peer id=3 name=b route=hub bytes=400 seconds=2.00 mbps=0.0 result=left\n",
-		"bench: role=send-peer id=2 name=a route=hub bytes=1000 seconds=4.00 mbps=0.0 result=done\n",
+		"bench: role=send-peer id=3 name=b route=hub path=- bytes=400 seconds=2.00 mbps=0.0 result=left\n",
+		"bench: role=send-peer id=2 name=a route=hub path=- bytes=1000 seconds=4.00 mbps=0.0 result=done\n",
 		"bench: role=send n=2 done=1 bytes=1000 uploaded=1100 ratio=1.100 seconds=4.00 mbps=0.0\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -293,5 +297,30 @@ func TestSendUISpeedIgnoresBunchedReports(t *testing.T) {
 	}
 	if got := u.peers[2].speed; got < 40_000 || got > 60_000 {
 		t.Fatalf("speed = %.0f B/s, want about 50000", got)
+	}
+}
+
+// A receiver sent straight to croc 1-1 on joining (D26) gets a line saying
+// so and why, and its bench line names the path it took.
+func TestSendUIStraightToLAN(t *testing.T) {
+	u, out, now := fakeSendUI(1)
+	u.update(multisend.PeerProgress{State: "sending", Total: 1000})
+	u.update(multisend.PeerProgress{ID: 2, Addr: "203.0.113.7", State: "joined"})
+	u.update(multisend.PeerProgress{ID: 2, Name: "an", State: "ready"})
+	p := started(2, *now, multisend.RouteDirect, 1000)
+	p.Reason = multisend.ReasonSameNetwork
+	u.update(p)
+	*now = now.Add(2 * time.Second)
+	u.update(multisend.PeerProgress{ID: 2, Bytes: 1000, Path: "lan", State: "receiving"})
+	u.update(multisend.PeerProgress{ID: 2, State: "done"})
+	u.finish(nil)
+	got := out.String()
+	for _, want := range []string{
+		"[2] an (203.0.113.7) nhận qua croc 1-1 (cùng mạng với người gửi)\n",
+		"bench: role=send-peer id=2 name=an route=1-1 path=lan bytes=1000 ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q\n--- output ---\n%s", want, got)
+		}
 	}
 }
