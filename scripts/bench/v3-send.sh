@@ -218,31 +218,4 @@ PY
 	sleep "$GAP"
 done < <(plan)
 
-python3 - "$csv" <<'PY'
-import csv, statistics, sys
-rows = [r for r in csv.DictReader(open(sys.argv[1]))]
-cases = []
-for r in rows:
-    if r["case"] not in cases:
-        cases.append(r["case"])
-print("\n| case | method | runs | room (median s) | average wait (median s) | failed |")
-print("|---|---|---|---|---|---|")
-for c in cases:
-    room = {}
-    for m in ("seq", "multi"):
-        runs, failed = {}, 0
-        for r in rows:
-            if r["case"] == c and r["method"] == m:
-                if r["ok"] == "yes" and r["seconds"]:
-                    runs.setdefault(r["run"], []).append(float(r["seconds"]))
-                else:
-                    failed += 1
-        if not runs:
-            continue
-        rooms = [max(v) for v in runs.values()]
-        waits = [statistics.mean(v) for v in runs.values()]
-        room[m] = statistics.median(rooms)
-        print(f"| {c} | {m} | {len(runs)} | {room[m]:.1f} | {statistics.median(waits):.1f} | {failed} |")
-    if len(room) == 2:
-        print(f"| {c} | multi / seq | | {room['multi'] / room['seq']:.2f} | | |")
-PY
+python3 "$here/v3-summary.py" "$out"
