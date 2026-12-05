@@ -10,6 +10,7 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/schollz/croc/v11/internal/cli"
+	"github.com/schollz/croc/v11/src/multidirect"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisend"
 	"github.com/schollz/croc/v11/src/termui"
@@ -174,6 +175,8 @@ Or enable classic mode:                    croc --classic
 	err := multirecv.Receive(c.Context, multirecv.ReceiveOptions{
 		Code: code, OutDir: c.String("out"), Relay: c.String("relay"), RelayPass: c.String("pass"),
 		Name: c.String("name"), Progress: ui.progress, Status: ui.status, Joined: ui.joined,
+		// croc 1-1 child (V1g): croc's public relays and the auto transport (D20).
+		Direct: multidirect.ReceiveFunc(multidirect.Options{Debug: c.Bool("debug")}),
 	})
 	ui.endLine()
 	return err
