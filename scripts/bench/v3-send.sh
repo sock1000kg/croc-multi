@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # V3 bench, sender side (docs/test-steps.md §8): the four ways to send one
-# file to N receivers, in every case of danh-doi.md §4.
+# file to N receivers, in the cases of danh-doi.md §4 that a bench can set up.
 #
 #   RELAY=IP:9009 CROC_PASS=... BENCH_ID=... scripts/bench/v3-send.sh
 #
@@ -17,11 +17,11 @@
 # relay. So each limit is set where it bounds every path:
 #   x  the sender's upload, on this machine (cases A and S; limit.sh, sudo)
 #   y  the relay's output to the receivers, on the VM over ssh (B and S)
-#   z  each receiver's download, by each receiver itself (C; D: r1 only)
+# Receivers limit nothing: their own downloads (z) differ, which is case D
+# of danh-doi.md, and real shows it.
 #
 # Cases (CASES, danh-doi.md §4): real (no limits), A (x = X_MBIT), B (y =
-# Y_MBIT), S (x = SPLIT_X_MBIT and y = Y_MBIT: the hub/croc 1-1 split), C
-# (every z = Z_MBIT), D (r1's z = ZSLOW_MBIT, the others unlimited).
+# Y_MBIT), S (x = SPLIT_X_MBIT and y = Y_MBIT: the hub/croc 1-1 split).
 #
 # It starts with a check-in: a tiny multi-send every receiver joins. The
 # relay sees each receiver's public IP, which the sender prints with its
@@ -30,15 +30,17 @@
 #
 # Settings (environment, defaults in brackets; receivers need the same):
 # N receivers [3], RUNS [2], CASES ["real A B S C D"], METHODS ["seq par hub
-# auto"], limits in Mbit/s X_MBIT [30] Y_MBIT [40] SPLIT_X_MBIT [2 x Y_MBIT]
-# Z_MBIT [20] ZSLOW_MBIT [8], TRANSFER_S [40], MIN_MB [130: croc tries a
-# direct path only from 128 MiB], REAL_SIZE_MB [300], GAP seconds between
+# auto"], limits in Mbit/s X_MBIT [12] Y_MBIT [30] SPLIT_X_MBIT [2 x Y_MBIT],
+# TRANSFER_S [40], MIN_MB [130: croc tries a direct path only from 128 MiB],
+# REAL_SIZE_MB [130], GAP seconds between
 # rounds [10], ROUND_TIMEOUT [1800], BENCH_ID [random], NO_SHAPE=1 for no
 # limits at all (a dry run), FROM_ROUND to resume.
 #
 # Each limited case sends a file sized so one transfer takes about
-# TRANSFER_S at its limit, and at least MIN_MB: long enough for croc's setup
-# and multi-send's route checks (every 10 s, then 15 s) to matter little.
+# TRANSFER_S at its limit. B and S, where receivers move to croc 1-1, send at
+# least MIN_MB, so croc 1-1 tries a direct path as it would for a big file
+# and multi-send's route checks (every 10 s, then 15 s) have time to act. A
+# moves nobody, so its file stays small.
 # Results: bench-v3-BENCH_ID/results.csv and a table at the end. Every time
 # counts from the start of the round. "ready" in the CSV is when each
 # multi-send receiver joined (a waiting receiver retries every 5 s).
@@ -49,23 +51,21 @@ export BENCH_ID
 # shellcheck source=v3-common.sh
 . "$here/v3-common.sh"
 : "${RELAY:?set RELAY}" "${CROC_PASS:?set CROC_PASS}"
-: "${REAL_SIZE_MB:=300}" "${TRANSFER_S:=40}" "${MIN_MB:=130}" "${GAP:=10}" "${ROUND_TIMEOUT:=1800}"
+: "${REAL_SIZE_MB:=130}" "${TRANSFER_S:=40}" "${MIN_MB:=130}" "${GAP:=10}" "${ROUND_TIMEOUT:=1800}"
 
 # size_mb CASE is the file size for a case: REAL_SIZE_MB for real, else
-# SIZE_MB, or enough for TRANSFER_S seconds at the case's limit, at least
-# MIN_MB.
+# SIZE_MB, or enough for TRANSFER_S seconds at the case's limit (B and S: at
+# least MIN_MB; A: at least 20).
 size_mb() {
-	local limit mb
+	local limit mb floor=$MIN_MB
 	case $1 in
 	real) echo "$REAL_SIZE_MB" && return ;;
-	A) limit=$X_MBIT ;;
+	A) limit=$X_MBIT floor=20 ;;
 	B | S) limit=$Y_MBIT ;;
-	C) limit=$Z_MBIT ;;
-	D) limit=$ZSLOW_MBIT ;;
 	esac
 	if [ -n "${SIZE_MB:-}" ]; then echo "$SIZE_MB" && return; fi
 	mb=$((limit * TRANSFER_S * 1000000 / 8 / 1048576))
-	echo $((mb > MIN_MB ? mb : MIN_MB))
+	echo $((mb > floor ? mb : floor))
 }
 CROC=$(realpath "${CROC:-./croc}")
 if ! "$CROC" send --help 2>&1 | grep -q -- '--route'; then
@@ -124,10 +124,9 @@ since() { python3 -c "print(f'{$(now) - $1:.2f}')"; }
 
 cat <<EOF
 Bench $BENCH_ID: $(plan | wc -l) rounds, results in $out
-Receivers run, each with its own slot 1..$N (r1 is the slow one in case D):
+Receivers run, each with its own slot 1..$N:
 
   export RELAY=$RELAY BENCH_ID=$BENCH_ID N=$N RUNS=$RUNS CASES="$CASES" METHODS="$METHODS"
-  export Z_MBIT=$Z_MBIT ZSLOW_MBIT=$ZSLOW_MBIT${NO_SHAPE:+ NO_SHAPE=1}
   export CROC_PASS=...        # the relay password
   scripts/bench/v3-recv.sh SLOT
 

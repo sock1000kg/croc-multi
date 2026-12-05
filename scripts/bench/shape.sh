@@ -6,9 +6,8 @@
 #
 # Cases B and S (danh-doi.md §4): everything the relay sends to the receivers
 # together, Y Mbit/s. Any other case: no limit. Only the hub uses our relay
-# (croc 1-1 goes over croc's public relay or a direct path), so the other
-# limits are set on the machines themselves (limit.sh): x on the sender, z on
-# each receiver.
+# (croc 1-1 goes over croc's public relay or a direct path), so x is set on
+# the sender itself (limit.sh).
 set -euo pipefail
 c=${1:?case}
 read -r -a recv <<<"${2:-}"

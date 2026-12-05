@@ -9,8 +9,8 @@
 trap 'exit 130' INT TERM
 
 : "${BENCH_ID:?set BENCH_ID (v3-send.sh prints it)}"
-: "${N:=3}" "${RUNS:=2}" "${CASES:=real A B S C D}" "${METHODS:=seq par hub auto}"
-: "${X_MBIT:=30}" "${Y_MBIT:=40}" "${Z_MBIT:=20}" "${ZSLOW_MBIT:=8}"
+: "${N:=3}" "${RUNS:=2}" "${CASES:=real A B S}" "${METHODS:=seq par hub auto}"
+: "${X_MBIT:=12}" "${Y_MBIT:=30}"
 : "${SPLIT_X_MBIT:=$((2 * Y_MBIT))}"
 if ! [[ $BENCH_ID =~ ^[a-z]{6,}$ ]]; then
 	echo "BENCH_ID must be at least 6 lowercase letters" >&2
@@ -21,8 +21,8 @@ if ! [[ $N =~ ^[1-9]$ ]]; then
 	exit 2
 fi
 for c in $CASES; do
-	case $c in real | A | B | S | C | D) ;; *)
-		echo "unknown case $c (real, A, B, S, C, D)" >&2
+	case $c in real | A | B | S) ;; *)
+		echo "unknown case $c (real, A, B, S)" >&2
 		exit 2
 		;;
 	esac
@@ -64,14 +64,14 @@ plan() {
 	done
 }
 
-# Limits on this machine's own link (limit.sh, through sudo): the sender's
-# upload x, a receiver's download z. limit_start asks for the sudo password
-# once and keeps it fresh; limit applies a limit when it changes.
+# The sender's own upload limit x (limit.sh, through sudo). limit_start asks
+# for the sudo password once and keeps it fresh; limit applies a limit when
+# it changes.
 limit_now=""
 limit_keep=""
 limit_start() {
 	if ! command -v tc >/dev/null || ! command -v ip >/dev/null; then
-		echo "this bench limits $1 on this machine with tc: run it in Linux or WSL (not Git Bash or macOS), or set NO_SHAPE=1 for a dry run" >&2
+		echo "this bench limits $1 on this machine with tc: run the sender in Linux or WSL, or leave A and S out of CASES" >&2
 		return 1
 	fi
 	echo "sudo is needed to limit $1 (tc):"

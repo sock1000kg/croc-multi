@@ -1,7 +1,7 @@
 # Multi-send so với croc 1-1: khi nào nhanh hơn, khi nào không
 
 So sánh 4 cách gửi một file cho $n$ người nhận, theo chỗ nghẽn của mạng. Bench V3
-(`docs/test-steps.md` §8) đo đúng 4 cách này trong từng trường hợp ở mục 4.
+(`docs/test-steps.md` §8) đo đúng 4 cách này trong các trường hợp ở mục 4 mà người dùng thật gặp.
 
 | Cách gửi | Trong bench | Là gì |
 |---|---|---|
@@ -84,8 +84,26 @@ Người ở hub không nhận nhanh hơn tốc độ hub nhận vào, vì hub c
 | Hub còn đang nhận | $\dfrac{n x - y}{x + y}$ | $\dfrac{x + y}{n + 1}$ | $\dfrac{n}{n + 1}(x + y)$ |
 | Hub đã đủ file | $\dfrac{n x}{x + y}$ | $\dfrac{x + y}{n}$ | $x + y$ |
 
-(Hub còn nhận: $y(m + 1) = x(n - m)$ nên $m^* = \dfrac{n x - y}{x + y}$ và $m^* + 1 = \dfrac{x(n + 1)}{x + y}$.
-Hub đủ file: $y m = x(n - m)$ nên $m^* = \dfrac{n x}{x + y}$.) Ở điểm cân bằng cả hai đường đều đầy,
+Cách tính, khi hub còn đang nhận file:
+
+1. Người đi croc 1-1 được $\dfrac{x}{m+1}$: đường lên $x$ chia cho $m$ luồng croc 1-1 và 1 luồng hub.
+2. Người ở hub được $\dfrac{y}{n-m}$: đường ra $y$ chia cho $n - m$ người còn ở hub.
+3. Cân bằng khi hai số bằng nhau: $\dfrac{y}{n-m} = \dfrac{x}{m+1}$.
+4. Nhân chéo: $y(m + 1) = x(n - m)$, tức $y m + y = n x - x m$.
+5. Đưa $m$ về một bên: $m(x + y) = n x - y$, nên $m^* = \dfrac{n x - y}{x + y}$.
+6. Mỗi người được $\dfrac{x}{m^* + 1}$. Vì $m^* + 1 = \dfrac{n x - y + x + y}{x + y} = \dfrac{x(n + 1)}{x + y}$,
+   số đó bằng $\dfrac{x + y}{n + 1}$.
+
+Khi hub đã đủ file, luồng hub không còn dùng $x$, nên người croc 1-1 được $\dfrac{x}{m}$. Cân bằng:
+$\dfrac{y}{n-m} = \dfrac{x}{m}$, tức $y m = x(n - m)$, nên $m^* = \dfrac{n x}{x + y}$ và mỗi người được
+$\dfrac{x + y}{n}$.
+
+Ví dụ trường hợp S của bench: $n = 3$, $x = 60$, $y = 30$. Hub còn nhận: $m^* = \dfrac{180 - 30}{90} = 1.7$,
+mỗi người $\dfrac{90}{4} = 22.5$ Mbit/s. Hub đủ file: $m^* = \dfrac{180}{90} = 2$, mỗi người 30. Tức nên
+chuyển 2 trong 3 người sang croc 1-1. Nếu không chuyển ai, mỗi người chỉ được $\dfrac{30}{3} = 10$
+từ hub; nếu chuyển cả 3, mỗi người được $\dfrac{60}{3} = 20$.
+
+Ở điểm cân bằng cả hai đường đều đầy,
 nên cả nhóm nhận gần $x + y$, hơn cả "tất cả ở hub" ($y$) lẫn "tất cả croc 1-1" ($x$). Khi
 $n x \le y$ thì $m^* \le 0$: không ai nên chuyển. Khi $x \gg y$ thì $m^* \approx n$: mọi người nên chuyển.
 
@@ -114,9 +132,9 @@ không giới hạn), trừ khi ghi khác. "Bench" là tên trường hợp tron
 | **A**: $x$ nhỏ nhất, relay đủ cho mọi người ($n x \le y$) | `A`: $x$ ở máy gửi | $\dfrac{n s}{x}$ | $\dfrac{n s}{x}$ | $\dfrac{s}{x}$ | $\dfrac{s}{x}$: không chuyển ai (hub cho mỗi người $x$) |
 | **B**: $y$ nhỏ nhất, người gửi mạnh ($x \ge n z$) | `B`: $y$ ở relay | $\dfrac{n s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{n s}{y}$ | gần croc song song: mọi người chuyển dần, cách nhau 15 s |
 | **S**: $x$ và $y$ cùng cỡ ($y < n x$, $x < n y$) | `S`: $x$ ở máy gửi, $y$ ở relay | $\dfrac{n s}{x}$ | $\dfrac{n s}{x}$ | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}\right)$ | lý tưởng $\dfrac{(n+1) s}{x + y}$ tới $\dfrac{n s}{x + y}$ (mục 3.2); thực tế chậm hơn một chút |
-| **C**: $z$ nhỏ nhất, $n z \le \min(x, y)$ | `C`: $z$ ở từng máy nhận | $\dfrac{n s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ cộng vài giây: mỗi người được thử croc 1-1 một lần, không nhanh hơn, quay về hub |
+| **C**: $z$ nhỏ nhất, $n z \le \min(x, y)$ | không đo (ngoài đời người nhận khác nhau, tức là D) | $\dfrac{n s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ cộng vài giây: mỗi người được thử croc 1-1 một lần, không nhanh hơn, quay về hub |
 | **C** với $n z > \min(x, y)$ | | $\dfrac{n s}{z}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ | như A, B hay S tùy $x$, $y$, nhưng không dưới $\dfrac{s}{z}$ |
-| **D**: một người chậm $z_1$, người khác nhanh | `D`: $z_1$ ở máy người nhận số 1 | tổng các $\dfrac{s}{w_k}$ | $\dfrac{s}{z_1}$ | $\dfrac{s}{z_1}$ | $\dfrac{s}{z_1}$ cộng vài giây (người chậm được thử croc 1-1 rồi về) |
+| **D**: một người chậm $z_1$, người khác nhanh | `real`: người nhận của nhóm khác nhau (25.8 tới 137) | tổng các $\dfrac{s}{w_k}$ | $\dfrac{s}{z_1}$ | $\dfrac{s}{z_1}$ | $\dfrac{s}{z_1}$ cộng vài giây (người chậm được thử croc 1-1 rồi về) |
 | **LAN**: người nhận cùng mạng với người gửi | chỉ khi chạy bench với người nhận ở cùng mạng với máy gửi (một lớp) | tốc độ LAN, lần lượt | tốc độ LAN | cần cả $x$ lẫn $y$ | chuyển ngay sang LAN (D26): gần croc song song |
 | Không đi thẳng được ($p_i$ nhỏ) | | $p_i$ thay vào $w_i$ | như trên | không đổi | quy tắc D25 đưa người đó về hub nếu croc 1-1 không nhanh hơn |
 
@@ -137,20 +155,18 @@ chuyển), một mã cho cả nhóm, một danh sách duyệt và một báo cá
 
 ## 5. Dự đoán cho bench của nhóm
 
-Giới hạn của nhóm (`docs/test-steps.md` §8): $x$ = 12 (A), $y$ = 15 (B, S), $x$ = 30 trong S
-(`SPLIT_X_MBIT`, mặc định $2y$), $z$ = 10 (C), $z_1$ = 5 (D); $n = 3$; file 130 MiB = 1 090 Mbit
-(`real`: 300 MiB = 2 517 Mbit). Phần không giới hạn lấy từ `iperf3` của lượt đầu: $x \approx 230$,
-$z$ = 25.8 (người nhận số 1), 47.8 (số 2), 137 (số 3); giả định croc 1-1 đi thẳng được (file từ
-128 MiB). Số giây, cả nhóm:
+Giới hạn mặc định của bench (`docs/test-steps.md` §8): $x$ = 12 trong A; $y$ = 30 trong B và S;
+$x$ = 60 trong S (`SPLIT_X_MBIT`, mặc định $2y$); $n = 3$. File: A 57 MiB = 478 Mbit; B và S
+143 MiB = 1 199 Mbit; `real` 130 MiB = 1 090 Mbit. Phần không giới hạn lấy từ `iperf3` của lượt
+đầu: $x \approx 230$, $z$ = 25.8 (người nhận số 1), 47.8 (số 2), 137 (số 3); giả định croc 1-1 đi
+thẳng được (file từ 128 MiB). Số giây, cả nhóm:
 
 | Trường hợp | croc 1-1 lần lượt | croc 1-1 song song | hub | auto | auto làm gì |
 |---|---|---|---|---|---|
-| A | 273 | 273 | 91 | 91 | không chuyển ai |
-| B | 73 (42 + 23 + 8) | 42 | 218 | khoảng 55–70 | chuyển cả ba, lúc khoảng 10, 25, 40 s |
-| S | 115 | 109 | 218 | khoảng 105–110 (lý tưởng 73) | chuyển một người lúc 10 s, người thứ hai khi hub đã đủ file (khoảng 65 s) |
-| C | 327 | 109 | 109 | khoảng 115–120 | thử từng người rồi đưa về hub |
-| D | khoảng 250 | 218 | 218 | khoảng 225 | thử người chậm (và có thể người số 2) rồi đưa về |
-| real | 169 | 98 | 98–126 (tùy $y$) | khoảng 100–110 | chuyển người số 1 nếu hub cho họ chậm hơn |
+| A | 120 | 120 | 40 | 40 | không chuyển ai |
+| B | 80 (46 + 25 + 9) | 47 | 120 | khoảng 55–60 | chuyển hai người, lúc khoảng 10 và 25 s; người thứ ba ở hub, vì khi tới lượt chỉ còn dưới 30 s |
+| S | 92 | 60 | 120 | khoảng 60–65 (lý tưởng 40–53) | chuyển một người lúc 10 s, người thứ hai khi hub đã đủ file |
+| real | 73 | 42 | 42–55 (tùy $y$ thật) | khoảng 45–55 | chuyển người số 1 nếu hub cho họ chậm hơn rõ |
 
 Điều cần thấy ở bench:
 
@@ -159,7 +175,9 @@ $z$ = 25.8 (người nhận số 1), 47.8 (số 2), 137 (số 3); giả định 
 - S: auto nhanh gấp đôi hub. Với $n = 3$, quy tắc chỉ ngang croc 1-1 song song, chưa đạt mức lý
   tưởng $x + y$: hệ số 1.5 và mỗi lần chuyển cách nhau 15 s tốn gần hết phần lời. Lợi thế lớn hơn
   khi đông người nhận (mục 3.2).
-- C, D: auto chậm hơn hub vài giây (cái giá của việc thử). Nếu chậm hơn nhiều, quy tắc đang thử sai.
+- `real`: người nhận khác nhau (trường hợp D). Người nhanh xong sớm ở mọi cách trừ croc 1-1 lần
+  lượt; người nhận số 1 quyết định thời gian cả nhóm. Nếu auto chậm hơn hub nhiều, quy tắc đang thử
+  sai.
 
 Bench V3 đầu tiên (`bench-v3-firstrunbench`, chỉ 2 người nhận cuối cùng) đo croc 1-1 lần lượt (ép
 qua relay nhóm) và hub. Nó khớp phần đó của mô hình: A và C nhanh gấp 2.0 và 1.9 lần, B bằng nhau
