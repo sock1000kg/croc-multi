@@ -1,5 +1,5 @@
 // D23-D25: when to move a receiver from the hub to croc 1-1 and whether to
-// keep it there, see docs/plan-v2.md and docs/danh-doi.md §8.6.
+// keep it there, see docs/plan-v2.md and docs/danh-doi.md §2 and §3.2.
 //
 // With the auto transport croc 1-1 tries a direct path only for transfers of
 // at least 128 MiB (src/croc/tailcat_negotiation.go); below that it gets the

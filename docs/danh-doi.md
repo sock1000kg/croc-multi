@@ -1,368 +1,176 @@
 # Multi-send so với croc 1-1: khi nào nhanh hơn, khi nào không
 
-So sánh 3 cách gửi một file cho $n$ người nhận, theo chỗ nghẽn của mạng:
+So sánh 4 cách gửi một file cho $n$ người nhận, theo chỗ nghẽn của mạng. Bench V3
+(`docs/test-steps.md` §8) đo đúng 4 cách này trong từng trường hợp ở mục 4.
 
-- **croc 1-1 lần lượt:** gửi cho từng người một, xong người này mới tới người kế tiếp;
-- **croc 1-1 song song:** chạy $n$ lượt croc 1-1 cùng lúc;
-- **multi-send:** người gửi tải lên 1 bản, hub trên relay chép ra $n$ bản.
+| Cách gửi | Trong bench | Là gì |
+|---|---|---|
+| croc 1-1 lần lượt | `seq` | gửi cho từng người một, xong người này mới tới người kế tiếp |
+| croc 1-1 song song | `par` | chạy $n$ lượt croc 1-1 cùng lúc, mỗi người một mã |
+| multi-send chỉ dùng hub | `hub` | `croc send --route hub`: người gửi tải lên 1 bản, hub trên relay ghi ra đĩa và gửi cho từng người |
+| multi-send tự chọn đường | `auto` | `croc send` (mặc định `--route auto`): như trên, nhưng chuyển từng người nhận sang croc 1-1 khi đường đó nhanh hơn (mục 2) |
 
-## 1. Ký hiệu
+## 1. Ký hiệu và giả định
 
 | Ký hiệu | Ý nghĩa |
 |---|---|
 | $n$ | số người nhận |
 | $s$ | kích thước file |
-| $x$ | tốc độ tải lên của người gửi |
-| $y$ | băng thông ra của relay, chính xác hơn là của đường mạng từ relay tới người nhận |
-| $z$ | tốc độ tải xuống của mỗi người nhận ($z_i$ nếu mỗi người khác nhau) |
+| $x$ | tốc độ tải lên của người gửi: giới hạn **mọi** đường người gửi dùng |
+| $y$ | băng thông ra của relay nhóm tới người nhận (cộng lại): chỉ hub dùng |
+| $z_i$ | tốc độ tải xuống của người nhận $i$ ($z$ khi mọi người như nhau): giới hạn mọi đường |
+| $p_i$ | tốc độ đường croc 1-1 tới người $i$ khi không đi thẳng được (relay công cộng của croc); LAN và đi thẳng thì coi như không giới hạn |
+| $w_i = \min(x, p_i, z_i)$ | tốc độ croc 1-1 tới người $i$ khi chỉ có một mình người đó |
 
 Giả định:
 
-- Cả 3 cách đều đi qua relay (để so cùng một đường). Croc 1-1 đi thẳng P2P thì bỏ các số hạng
-  chứa $y$ khỏi công thức của croc 1-1; multi-send không đi thẳng được.
-- Thời gian tính **từ lúc bắt đầu gửi** tới lúc người đó nhận xong (không phải độ dài lượt gửi
-  riêng của người đó).
-- Relay không đọc nội dung, CPU không phải chỗ nghẽn (đo được khoảng 5 %).
+- croc 1-1 chạy như người dùng chạy: thử LAN, rồi đường thẳng tailcat (chỉ với file từ 128 MiB),
+  rồi relay công cộng của croc. Nó **không** đi qua relay nhóm, nên không dùng $y$. Tiến trình croc
+  1-1 con của multi-send cũng vậy (plan-v2 D20).
+- Thời gian tính **từ lúc bắt đầu gửi** tới lúc người đó nhận xong. "Cả nhóm" là lúc người cuối xong.
+- Relay không đọc nội dung; CPU không phải chỗ nghẽn (đo được khoảng 5 %).
 
-## 2. Công thức chung
+## 2. multi-send chọn đường thế nào (bản hiện tại)
 
-Tốc độ = số nhỏ nhất trong các giới hạn; thời gian = $s$ / tốc độ.
+Mọi người nhận bắt đầu ở hub. Hub ghi bản mã lên đĩa, nên mỗi người nhận đọc theo tốc độ của mình:
+người nhanh không phải chờ người chậm. Người gửi đẩy file lên hub ngay khi mở phòng.
 
-| Cách gửi | Tốc độ mỗi người nhận | Người nhận thứ $j$ xong lúc | Người gửi phải chạy | Người gửi tải lên | Relay gửi ra |
-|---|---|---|---|---|---|
-| croc 1-1 lần lượt | $r = \min(x, y, z)$ | $\dfrac{j \cdot s}{r}$ | $\dfrac{n s}{r}$ | $n s$ | $n s$ |
-| croc 1-1 song song | $\min\left(\dfrac{x}{n}, \dfrac{y}{n}, z\right)$ | $\max\left(\dfrac{n s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ (mọi người như nhau) | bằng người nhận cuối | $n s$ | $n s$ |
-| multi-send | $\min\left(x, \dfrac{y}{n}, z\right)$ | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ (mọi người như nhau) | bằng người nhận cuối | $s$ | $n s$ |
-
-Khác biệt duy nhất giữa croc song song và multi-send là số hạng của người gửi: $\dfrac{x}{n}$
-thành $x$. Hai cách dùng đường ra của relay như nhau ($\dfrac{y}{n}$), relay gửi ra $n s$ như nhau,
-nên multi-send không đòi relay mạnh hơn hay tốn tiền server hơn.
-
-**Khi người nhận khác nhau ($z_i$):**
-
-| Cách gửi | Người nhận $i$ xong lúc |
+| Bước | Quy tắc (mã: `src/multisend/route.go`, `direct.go`) |
 |---|---|
-| croc 1-1 lần lượt | tổng các $\dfrac{s}{\min(x, y, z_k)}$ của mọi người được gửi trước và chính nó |
-| croc 1-1 song song | $\dfrac{s}{\min(x / n,\ y / n,\ z_i)}$ (người nhận chậm không dùng hết phần, phần thừa chia cho người khác) |
-| multi-send hiện tại | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}, \dfrac{s}{\min_k z_k}\right)$: **cả phòng theo người chậm nhất**, vì hub chỉ giữ 8 MB mỗi người nhận |
-| multi-send có đệm đĩa (đề xuất) | $\max\left(\dfrac{s}{x}, \dfrac{s}{z_i}, \dfrac{s}{f_i}\right)$, $f_i$ là phần đường ra relay của người $i$ (≥ $y/n$) |
+| Đo $x$ (D24) | Tốc độ hub nhận vào khi chưa có ai đi croc 1-1; giữ nguyên số đó từ lúc người đầu tiên chuyển (sau đó hub chỉ còn một phần $x$). Upload xong trước thì dùng số đo cuối. |
+| Chuyển (D23) | Mỗi 10 s, lấy người chậm nhất đang ở hub, tốc độ hub $r$ của họ. Chuyển sang croc 1-1 nếu $1.5\, r < \dfrac{x}{m + 2}$ khi hub còn đang nhận file, hoặc $1.5\, r < \dfrac{x}{m + 1}$ khi hub đã đủ file ($m$: số người đang đi croc 1-1), và người đó còn ít nhất 30 s nữa mới xong ở hub. |
+| Kiểm tra (D25) | 15 s sau khi chuyển: giữ croc 1-1 nếu nó nhanh hơn ít nhất 5 % so với tốc độ hub ngay trước khi chuyển, bất kể đi đường nào; nếu không, đưa về hub. Trong 15 s đó không chuyển thêm ai. |
+| Một lần | Mỗi người chuyển tối đa một lần; đã quay về hub thì ở lại hub. croc 1-1 hỏng (sau 3 lần thử) thì cũng về hub (D22). |
+| Cùng mạng (D26) | Người nhận có cùng IP công cộng với người gửi được chuyển ngay sau `ready`, không cần quy tắc trên. Sau 15 s về hub nếu croc 1-1 không đi LAN, hoặc nếu $1.5\, r_{LAN} < r_{hub}$; mỗi lần chỉ người chậm nhất về. |
 
-## 3. Trường hợp A: $x$ nhỏ nhất (đường lên của người gửi yếu nhất)
+Đổi đường không mất dữ liệu: hai đường dùng chung định dạng file dở, nên đi tiếp từ chỗ đã nhận.
 
-Ví dụ: laptop Wi-Fi hay 4G gửi qua một relay tốt. Đây là trường hợp multi-send được làm ra để
-giải quyết.
+Vì sao hệ số 1.5 và 5 %: chuyển một người tốn vài giây croc dựng kết nối và lấy bớt $x$ của người
+khác, nên chỉ chuyển khi chắc thắng rõ. Nhưng một khi đã chuyển, người đó trả lại phần $y$ của mình
+cho những người còn ở hub, nên giữ croc 1-1 chỉ cần không thiệt.
 
-Khi $x < y$ và $x < z$:
+## 3. Công thức
 
-| Cách gửi | Tốc độ mỗi người | Người nhận cuối xong lúc | Người gửi tải lên |
+### 3.1 Từng cách gửi
+
+| Cách gửi | Người nhận $i$ xong lúc | Người gửi tải lên | Relay nhóm gửi ra |
 |---|---|---|---|
-| croc 1-1 lần lượt | $x$ | $\dfrac{n s}{x}$ (người thứ $j$: $\dfrac{j s}{x}$) | $n s$ |
-| croc 1-1 song song | $\dfrac{x}{n}$ | $\dfrac{n s}{x}$ | $n s$ |
-| multi-send, A1: $y \ge n x$ | $x$ | $\dfrac{s}{x}$ → **nhanh gấp $n$** | $s$ |
-| multi-send, A2: $x < y < n x$ | $\dfrac{y}{n}$ | $\dfrac{n s}{y}$ → **nhanh gấp $\dfrac{y}{x}$** | $s$ |
+| croc 1-1 lần lượt | tổng $\dfrac{s}{w_k}$ của những người gửi trước và chính nó (cộng vài giây dựng kết nối mỗi lượt) | $n s$ | 0 |
+| croc 1-1 song song | $n$ luồng chia $x$; người bị $p_i$ hay $z_i$ giới hạn để phần thừa cho người khác. Cả nhóm: $\max\left(\dfrac{n s}{x}, \dfrac{s}{\min_i(p_i, z_i)}\right)$ | $n s$ | 0 |
+| hub | $\max\left(\dfrac{s}{x}, \dfrac{s}{y_i}, \dfrac{s}{z_i}\right)$, $y_i$ là phần $y$ của người $i$ (chia đều cho những người còn đang nhận; người bị $z_i$ giới hạn để phần thừa cho người khác). Mọi người như nhau: $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ | $s$ | $n s$ |
+| auto | khoảng $\min$(hub, croc 1-1) cho từng người, cộng thời gian đo và chuyển (mục 3.2) | $s$ + phần của những người đi croc 1-1 | phần của những người ở hub |
 
-Ví dụ $n = 10$, $s = 1$ GB (8 000 Mbit), $x = 20$, $z = 100$ Mbit/s:
+Hub chỉ dùng $y$, croc 1-1 không dùng $y$. Nên khi relay nhóm là chỗ nghẽn, croc 1-1 (lần lượt
+hay song song) **có thể nhanh hơn hub**; đó là lý do có `auto`. Khi người gửi là chỗ nghẽn thì
+ngược lại: croc 1-1 tải lên $n$ lần, hub một lần.
 
-| Cách gửi | $y = 1\,000$ (A1) | $y = 100$ (A2) |
+### 3.2 Chia người nhận giữa hub và croc 1-1
+
+$m$ người đi croc 1-1 (đường không qua relay nhóm), $n - m$ người ở hub. Trên đường lên của người
+gửi, hub là **một luồng** (một bản cho mọi người ở hub), mỗi người croc 1-1 là một luồng nữa; các
+luồng chia đều $x$ (bỏ qua $z$ và $p$):
+
+| Giai đoạn | Người ở hub | Người đi croc 1-1 |
 |---|---|---|
-| croc 1-1 lần lượt (người cuối) | 4 000 s | 4 000 s |
-| croc 1-1 song song | 4 000 s | 4 000 s |
-| multi-send | **400 s** (gấp 10) | **800 s** (gấp 5) |
+| Hub còn đang nhận file ($m + 1$ luồng) | $\min\left(\dfrac{y}{n-m}, \dfrac{x}{m+1}\right)$ | $\dfrac{x}{m+1}$ |
+| Hub đã đủ file ($m$ luồng) | $\dfrac{y}{n-m}$ | $\dfrac{x}{m}$ |
 
-**Kết luận A:** multi-send thắng cả hai cách croc 1-1, mọi người nhận đều xong sớm hơn. Đây là lợi
-thế chính, và nó cần relay có đường ra tốt hơn đường lên của người gửi ($y > x$).
+Người ở hub không nhận nhanh hơn tốc độ hub nhận vào, vì hub chỉ gửi được phần đã có trên đĩa.
 
-## 4. Trường hợp B: $y$ nhỏ nhất (đường relay tới người nhận yếu nhất)
+**Điểm cân bằng:** chuyển tới khi hai đường cho tốc độ bằng nhau.
 
-Ví dụ: relay ở xa, đường quốc tế bị nghẽn hoặc mất gói.
-
-Khi $y < x$ và $y < z$:
-
-| Cách gửi | Tốc độ mỗi người | Người nhận thứ $j$ xong lúc | Người nhận cuối xong lúc | Người gửi tải lên |
-|---|---|---|---|---|
-| croc 1-1 lần lượt | $y$ | $\dfrac{j s}{y}$ | $\dfrac{n s}{y}$ | $n s$ |
-| croc 1-1 song song | $\dfrac{y}{n}$ | $\dfrac{n s}{y}$ | $\dfrac{n s}{y}$ | $n s$ |
-| multi-send | $\dfrac{y}{n}$ | $\dfrac{n s}{y}$ | $\dfrac{n s}{y}$ | $s$ |
-
-Ví dụ $n = 10$, $s = 1$ GB, $x = 200$, $y = 50$, $z = 100$ Mbit/s:
-
-| Cách gửi | Người đầu xong | Người cuối xong | Trung bình |
+| Giai đoạn | Số người nên chuyển $m^*$ | Mỗi người được | Cả nhóm nhận |
 |---|---|---|---|
-| croc 1-1 lần lượt | 160 s | 1 600 s | 880 s |
-| croc 1-1 song song | 1 600 s | 1 600 s | 1 600 s |
-| multi-send | 1 600 s | 1 600 s | 1 600 s |
+| Hub còn đang nhận | $\dfrac{n x - y}{x + y}$ | $\dfrac{x + y}{n + 1}$ | $\dfrac{n}{n + 1}(x + y)$ |
+| Hub đã đủ file | $\dfrac{n x}{x + y}$ | $\dfrac{x + y}{n}$ | $x + y$ |
 
-**Kết luận B:** người nhận cuối xong cùng lúc ở cả 3 cách, vì mọi bản đều phải đi qua đường ra yếu
-của relay. Multi-send bằng croc song song; croc lần lượt còn tốt hơn về trung bình vì người đầu
-xong sớm. Multi-send chỉ tiết kiệm upload của người gửi. Nếu croc 1-1 đi thẳng P2P được (bỏ $y$),
-croc 1-1 thắng hẳn.
+(Hub còn nhận: $y(m + 1) = x(n - m)$ nên $m^* = \dfrac{n x - y}{x + y}$ và $m^* + 1 = \dfrac{x(n + 1)}{x + y}$.
+Hub đủ file: $y m = x(n - m)$ nên $m^* = \dfrac{n x}{x + y}$.) Ở điểm cân bằng cả hai đường đều đầy,
+nên cả nhóm nhận gần $x + y$, hơn cả "tất cả ở hub" ($y$) lẫn "tất cả croc 1-1" ($x$). Khi
+$n x \le y$ thì $m^* \le 0$: không ai nên chuyển. Khi $x \gg y$ thì $m^* \approx n$: mọi người nên chuyển.
 
-## 5. Trường hợp C: $z$ nhỏ nhất (đường xuống của người nhận yếu nhất)
+Quy tắc ở mục 2 không biết $y$ nên không tính thẳng $m^*$: nó chuyển từng người rồi đo lại, và tự
+dừng gần $m^*$, vì mỗi lần một người rời hub, phần $y$ của người còn lại tăng còn phần $x$ của người
+kế tiếp giảm. Hệ số 1.5 làm nó dừng sớm hơn $m^*$ một chút. Mỗi lần chuyển cách nhau ít nhất 15 s,
+nên với file ngắn (dưới khoảng một phút) quy tắc không kịp chia hết.
 
-Khi $z < x$ và $z < y$. Kết quả phụ thuộc $n$: khi đủ đông, tổng tốc độ của người nhận ($n z$)
-vượt qua $x$ hay $y$ và chỗ nghẽn chuyển sang người gửi hoặc relay.
-
-| Cách gửi | C1: $n z \le \min(x, y)$ (ít người nhận) | C2: $n z > \min(x, y)$ (nhiều người nhận) |
-|---|---|---|
-| croc 1-1 lần lượt | $\dfrac{n s}{z}$ (người thứ $j$: $\dfrac{j s}{z}$) | $\dfrac{n s}{z}$ |
-| croc 1-1 song song | $\dfrac{s}{z}$ | $\max\left(\dfrac{n s}{x}, \dfrac{n s}{y}\right)$ |
-| multi-send | $\dfrac{s}{z}$ | $\max\left(\dfrac{s}{z}, \dfrac{n s}{y}\right)$ |
-
-Trong C2, multi-send so với croc song song:
-
-| Điều kiện | croc 1-1 song song | multi-send | Ai nhanh hơn |
-|---|---|---|---|
-| $x < y$ (người gửi yếu hơn relay) | $\dfrac{n s}{x}$ | $\max\left(\dfrac{s}{z}, \dfrac{n s}{y}\right)$ | **multi-send** |
-| $y \le x$ (relay yếu hơn người gửi) | $\dfrac{n s}{y}$ | $\dfrac{n s}{y}$ | bằng nhau |
-
-Ví dụ $n = 10$, $s = 1$ GB, $z = 10$ Mbit/s:
-
-| Cách gửi | C1: $x = 200$, $y = 1\,000$ | C2: $x = 50$, $y = 1\,000$ | C2: $x = 200$, $y = 50$ |
-|---|---|---|---|
-| croc 1-1 lần lượt (người cuối) | 8 000 s | 8 000 s | 8 000 s |
-| croc 1-1 song song | 800 s | 1 600 s | 1 600 s |
-| multi-send | 800 s | **800 s** | 1 600 s |
-
-**Kết luận C:** với ít người nhận, croc song song và multi-send bằng nhau (ai cũng chạy hết tốc độ
-của mình). Với nhiều người nhận, multi-send chỉ thắng khi người gửi yếu hơn relay ($x < y$).
-
-## 6. Lượt đo của nhóm nằm ở đâu
-
-Số đo trên Azure (Mbit/s): $x \approx 283$ (`iperf3` của người gửi), $y \approx 45$–$70$ (tổng
-Network Out lúc $n = 3$), $z \approx 32$–$45$ (suy ra từ croc 1-1; chưa đo `iperf3` của người
-nhận). Vậy $z < y < x$ và $n z \approx 120 > y$: **trường hợp C2 với $y \le x$**.
-
-Với $n = 3$, $s = 300$ MiB (2 517 Mbit), $x = 283$, $y = 60$, $z = 40$:
-
-| Cách gửi | Công thức | Dự đoán | Đo thật |
-|---|---|---|---|
-| croc 1-1 lần lượt | $\dfrac{n s}{z}$ | 189 s (người đầu 63 s) | mỗi lượt 55–78 s, ước tính 3 lượt ≈ 186 s |
-| croc 1-1 song song | $\dfrac{n s}{y}$ | 126 s | chưa đo |
-| multi-send | $\dfrac{n s}{y}$ | 126 s | 111–175 s |
-
-Mô hình khớp với số đo: multi-send chỉ nhanh hơn gửi lần lượt khoảng $\dfrac{y}{z} \approx 1.1$–$1.7$
-lần, và theo mô hình thì ngang croc song song. Lý do là nhóm đo ở đúng vùng multi-send ít lợi nhất:
-người gửi rất mạnh ($x$ lớn) còn đường relay Singapore → Việt Nam yếu ($y$ nhỏ).
-
-Muốn thấy lợi thế (trường hợp A) cần ngược lại: giới hạn đường lên của người gửi (ví dụ 20 Mbit/s
-bằng `tc` hay phát 4G), và relay có đường tốt tới người nhận (VPS trong nước). Khi đó mô hình dự
-đoán multi-send nhanh hơn croc song song khoảng $\min\left(n, \dfrac{y}{x}\right)$ lần.
-
-## 7. Tóm tắt
-
-| Chỗ nghẽn | multi-send so với croc 1-1 lần lượt | multi-send so với croc 1-1 song song |
-|---|---|---|
-| A: $x$ (người gửi) | nhanh hơn $\min\left(n, \dfrac{y}{x}\right)$ lần | nhanh hơn $\min\left(n, \dfrac{y}{x}\right)$ lần |
-| B: $y$ (đường relay) | người cuối bằng nhau; trung bình kém hơn | bằng nhau |
-| C1: $z$, ít người nhận | nhanh hơn $n$ lần | bằng nhau |
-| C2: $z$, nhiều người nhận, $x < y$ | nhanh hơn | nhanh hơn |
-| C2: $z$, nhiều người nhận, $y \le x$ | nhanh hơn $\dfrac{y}{z}$ lần | bằng nhau |
-
-Khi các người nhận như nhau, multi-send **không chậm hơn** croc 1-1 song song trong mọi trường
-hợp (khi cả hai cùng đi qua relay), và người gửi chỉ tải lên $s$ thay vì $n s$. Khi người nhận
-khác nhau, multi-send hiện tại có thể chậm hơn với người nhận nhanh, vì cả phòng theo người chậm
-nhất (mục 2). Nó **thắng** khi đường lên của người gửi là chỗ
-nghẽn và relay có đường ra tốt hơn ($x < y$).
-
-Đánh đổi thật sự (không phải tiền server, vì relay gửi ra $n s$ ở mọi cách):
-
-| Đánh đổi | Ảnh hưởng | Cách giảm |
-|---|---|---|
-| Cả phòng theo người nhận chậm nhất | $z$ trong công thức là $\min_i z_i$ | đệm đĩa (mục 8) |
-| Không đi thẳng P2P được | croc 1-1 bỏ được $y$, multi-send thì không | chuyển người nhận sang croc 1-1 khi hub chậm (mục 8); sau này: chuỗi/cây chuyển tiếp giữa người nhận |
-| Người gửi phải ở lại tới người cuối | như croc 1-1 song song | (cần người gửi để xác thực và nhận kết quả) |
-
-## 8. Sau kế hoạch mới ([`plan-v2.md`](plan-v2.md))
-
-Kế hoạch thêm 3 thứ, cùng một điều kiện chung: **người gửi vẫn online**. Phòng sống theo kết nối của
-người gửi; người gửi thoát thì phòng đóng và dữ liệu trên đĩa relay bị xóa ngay.
-
-| Thay đổi | Làm gì | Bỏ được số hạng nào |
-|---|---|---|
-| Đệm đĩa trên relay | Hub ghi bản mã lên đĩa; mỗi người nhận đọc theo tốc độ của mình | $\min_i z_i$ thành $z_i$ (hết đi theo người chậm nhất) |
-| Chuyển sang croc 1-1 | Hub báo tốc độ đo được; người gửi chuyển **từng người một** sang croc 1-1 (LAN → đi thẳng → relay) khi hub cho người đó chậm hơn rõ so với phần $x$ người đó sẽ được, rồi kiểm tra lại (mục 8.6) | $\dfrac{n s}{y}$ thành khoảng $\dfrac{n s}{x + y}$, cho người nhận đi thẳng được |
-| Nối lại | Chạy lại `croc --multi CODE` vào cùng thư mục: tiếp tục từ file dở, bất kể lần trước đi đường nào | Không đổi công thức; người rớt mạng không phải tải lại từ đầu |
-
-Mỗi người nhận được chuyển sang croc 1-1 tối đa một lần, và được đưa về hub nếu croc 1-1 không
-nhanh hơn (mục 8.6). Có thể ép bằng `--route hub|direct`.
-
-### 8.1 Công thức mới
-
-Với mỗi người nhận, cách mới lấy đường tốt hơn trong hai đường (cộng thêm vài giây đo thử):
-
-$$t_i \approx \min\big(t_i^{\text{hub}},\ t_i^{\text{1-1}}\big)$$
-
-| Đường | Người nhận $i$ xong lúc (mọi người như nhau) |
-|---|---|
-| Hub có đệm đĩa | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ |
-| croc 1-1 đi thẳng / LAN (khi mọi người đều chuyển) | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ |
-| croc 1-1 không đi thẳng được (vẫn qua relay) | $\max\left(\dfrac{n s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ ≥ hub, nên quy tắc không chọn |
-| Chia người nhận giữa hai đường (mục 8.6) | khoảng $\max\left(\dfrac{n s}{x + y}, \dfrac{s}{z}\right)$: dùng hết cả $x$ lẫn $y$ |
-
-### 8.2 So lại theo từng trường hợp
-
-Cột "đi thẳng được" giả định người nhận nối thẳng được với người gửi; nếu không, cách mới bằng hub.
-Cột "Cách mới" là khi người nhận được chia giữa hai đường (mục 8.6); con số gần đúng, vì lúc hub còn
-đang nhận file thì tốc độ thấp hơn một chút.
-
-| Trường hợp | croc 1-1 lần lượt (người cuối) | croc 1-1 song song đi thẳng | multi-send hiện tại | Cách mới |
-|---|---|---|---|---|
-| A: $x$ nhỏ nhất | $\dfrac{n s}{x}$ | $\dfrac{n s}{x}$ | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}\right)$ | như hiện tại (hub thắng, không chuyển) |
-| B: $y$ nhỏ nhất | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x + y}, \dfrac{s}{z}\right)$ nếu đi thẳng được |
-| C1: $z$, ít người | $\dfrac{n s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ |
-| C2: $z$, nhiều người, $x < y$ | $\dfrac{n s}{z}$ | $\dfrac{n s}{x}$ | $\max\left(\dfrac{s}{z}, \dfrac{n s}{y}\right)$ | như hiện tại |
-| C2: $z$, nhiều người, $y \le x$ | $\dfrac{n s}{z}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\dfrac{n s}{y}$ | $\max\left(\dfrac{n s}{x + y}, \dfrac{s}{z}\right)$ nếu đi thẳng được |
-
-Lượt đo của nhóm (mục 6: $n = 3$, $s = 2\,517$ Mbit, $x = 283$, $y = 60$, $z = 40$) là dòng cuối:
-
-| Cách gửi | Dự đoán |
-|---|---|
-| croc 1-1 lần lượt | 189 s |
-| multi-send hiện tại | 126 s |
-| Cách mới, nếu người nhận đi thẳng được | $\max(22, 63)$ = **63 s** (giới hạn là $z$, chia đường không giúp thêm) |
-| Cách mới, nếu không đi thẳng được | 126 s (vẫn ở hub) |
-
-### 8.3 Người nhận khác nhau
-
-Ví dụ $s = 300$ Mbit, $n = 3$, $x = 30$, relay mạnh, $z$ = 5, 50, 50 Mbit/s:
-
-| Cách gửi | 2 người nhanh | Người chậm | Người gửi phải ở lại |
-|---|---|---|---|
-| croc 1-1 song song | 24 s | 60 s | 60 s |
-| multi-send hiện tại | 60 s | 60 s | 60 s |
-| Cách mới (đệm đĩa) | **10 s** | 60 s | 60 s (đường lên chỉ bận 10 s) |
-
-Croc song song chia $x$ cho mọi người đang nhận, nên tổng tốc độ của cả nhóm không vượt quá $x$.
-Với đệm đĩa, mỗi người nhận được tới $x$, nên cả nhóm có thể nhận tới $n x$.
-
-### 8.4 So với gửi $n$ phòng croc 1-1 lần lượt
-
-**Người nhận cuối không bao giờ xong muộn hơn.** So từng số hạng:
-
-$$\max\left(\frac{s}{x}, \frac{n s}{y}, \frac{s}{z}\right) \le \max\left(\frac{n s}{x}, \frac{n s}{y}, \frac{n s}{z}\right) = \frac{n s}{\min(x, y, z)}$$
-
-vì $\dfrac{s}{x} \le \dfrac{n s}{x}$ và $\dfrac{s}{z} \le \dfrac{n s}{z}$. Đường croc 1-1 song song cũng
-không chậm hơn gửi lần lượt (cùng lập luận), nên chuyển đường chỉ có lợi thêm. Nhanh hơn tới $n$ lần
-khi $x$ hay $z$ là chỗ nghẽn; bằng nhau khi relay là chỗ nghẽn và không ai đi thẳng được.
-
-**Ngoại lệ duy nhất: thời gian trung bình** khi relay là chỗ nghẽn và không ai đi thẳng được (trường
-hợp B). Gửi lần lượt cho mỗi người cả đường relay theo lượt: trung bình $\dfrac{n + 1}{2} \cdot
-\dfrac{s}{y}$, còn cách mới cho mọi người xong cùng lúc $\dfrac{n s}{y}$ (ví dụ mục 4: 880 s so với
-1 600 s).
-
-Ngoài tốc độ, cách mới luôn hơn: người gửi tải lên $s$ thay vì $n s$, một code cho cả nhóm, một lệnh,
-một danh sách duyệt và một báo cáo cuối ai đã nhận đủ.
-
-### 8.5 Cái giá
-
-- Relay cần chỗ trên đĩa cho mỗi phòng (giới hạn mỗi phòng và tổng, giữ lại một phần đĩa trống). Trên
-  Azure B1s dùng ổ tạm 4 GiB `/mnt`, đủ cho demo 1–2 GB.
-- Người gửi phải online tới người cuối (như croc song song).
-- Người nhận đi đường croc 1-1 thấy IP của người gửi; đường hub thì không.
-- Thêm độ phức tạp: hai đường dữ liệu, quy tắc chọn đường, tệp trạng thái để nối lại.
-
-### 8.6 Chuyển bao nhiêu người: dùng hết cả $x$ và $y$
-
-Nếu xét từng người riêng (chuyển khi $\text{tốc độ hub} \times 1.5 < \dfrac{x}{n}$), thì khi $n$
-người vào cùng lúc và $y$ nhỏ hơn $x$ rõ, ai cũng thấy hub cho mình $\dfrac{y}{n}$ nên **tất cả**
-đều chuyển: hub trống, $y$ bỏ phí, mỗi người còn $\dfrac{x}{n}$. Mục tiêu đúng là chia người nhận
-giữa hai đường để dùng hết cả đường lên của người gửi ($x$) lẫn đường ra của relay ($y$).
-
-**Mô hình.** $m$ người đi croc 1-1 (đi thẳng hoặc LAN, không qua relay), $n - m$ người ở hub. Trên
-đường lên của người gửi, hub là **một luồng** (tải lên một bản cho mọi người ở hub), mỗi người 1-1
-là một luồng nữa; các luồng chia đều $x$.
-
-| Giai đoạn | Người ở hub | Người đi 1-1 |
-|---|---|---|
-| Hub còn đang nhận file ($m + 1$ luồng chia $x$) | $\min\left(\dfrac{y}{n-m}, \dfrac{x}{m+1}, z\right)$ | $\min\left(\dfrac{x}{m+1}, z\right)$ |
-| Hub đã có đủ file ($m$ luồng chia $x$) | $\min\left(\dfrac{y}{n-m}, z\right)$ | $\min\left(\dfrac{x}{m}, z\right)$ |
-
-Người ở hub không nhận nhanh hơn tốc độ hub nhận vào ($\dfrac{x}{m+1}$), vì hub chỉ gửi được phần
-đã có trên đĩa. Đây là lúc chuyển thêm người bắt đầu làm chậm người ở hub.
-
-**Điểm cân bằng** (bỏ qua $z$): chuyển tới khi hai đường cho tốc độ bằng nhau.
-
-| Giai đoạn | Điều kiện | Số người nên chuyển $m^*$ | Tốc độ mỗi người | Cả nhóm nhận |
-|---|---|---|---|---|
-| Hub còn đang nhận | $\dfrac{y}{n-m} = \dfrac{x}{m+1}$ | $\dfrac{n x - y}{x + y}$ | $\dfrac{x + y}{n + 1}$ | $\dfrac{n}{n + 1}(x + y)$ |
-| Hub đã đủ file | $\dfrac{y}{n-m} = \dfrac{x}{m}$ | $\dfrac{n x}{x + y}$ | $\dfrac{x + y}{n}$ | $x + y$ |
-
-Cách giải (hub còn đang nhận): nhân chéo $y(m + 1) = x(n - m)$, tức $y m + y = n x - x m$, nên
-$m(x + y) = n x - y$ và $m^* = \dfrac{n x - y}{x + y}$. Thay vào: $m^* + 1 = \dfrac{x(n + 1)}{x + y}$,
-nên mỗi người được $\dfrac{x}{m^* + 1} = \dfrac{x + y}{n + 1}$. Khi hub đã đủ file: $y m = x(n - m)$,
-nên $m^* = \dfrac{n x}{x + y}$ và mỗi người được $\dfrac{x}{m^*} = \dfrac{x + y}{n}$. $m^*$ thường
-không nguyên: số người chuyển thật là số nguyên gần đó.
-
-Ở điểm cân bằng cả hai đường đều đầy: cả nhóm nhận gần $x + y$, hơn cả "tất cả ở hub" ($y$) lẫn
-"tất cả chuyển" ($x$). Khi $n x \le y$ thì $m^* \le 0$: relay đủ mạnh, không ai nên chuyển (trường
-hợp A).
-
-Ví dụ $n = 10$, $x = 100$, $y = 200$ Mbit/s, $z$ lớn ($m^* = 2.7$ khi hub còn nhận, $3.3$ khi đủ
-file):
+Ví dụ $n = 10$, $x = 100$, $y = 200$ Mbit/s ($m^* = 2.7$ khi hub còn nhận, $3.3$ khi đủ file), tốc độ
+mỗi người:
 
 | Cách chia | Hub còn đang nhận | Hub đã đủ file |
 |---|---|---|
 | Tất cả ở hub ($m = 0$) | 20 | 20 |
-| Tất cả chuyển ($m = 10$) | 9.1 (hub vẫn là một luồng) | 10 |
-| $m = 3$ | 25 cho mọi người (hub bị giới hạn bởi $\dfrac{x}{4}$) | 1-1: 33, hub: 28.6 |
+| Tất cả croc 1-1 ($m = 10$) | 9.1 | 10 |
+| $m = 3$ | 25 | croc 1-1: 33, hub: 28.6 |
 | Cân bằng lý thuyết | 27.3 | 30 |
 
-**Quy tắc: chuyển từng người một.** Người gửi không biết $y$ (hub chỉ báo số byte đã gửi, không báo
-đường còn rộng bao nhiêu), nên không tính thẳng $m^*$ mà chuyển từng người rồi đo lại:
+## 4. Theo từng trường hợp
 
-1. Chọn người chậm nhất đang ở hub, tốc độ $r$ đo từ STATS trong 10 s gần nhất.
-2. Chuyển nếu $r \times 1.5 < \dfrac{x}{m + 2}$ khi hub còn đang nhận ($m$ người 1-1 sẵn có, thêm
-   người mới, thêm luồng hub), hoặc $r \times 1.5 < \dfrac{x}{m + 1}$ khi hub đã đủ file; và người
-   đó còn ít nhất 30 s nữa mới xong ở hub (chuyển đường tốn vài giây bắt tay).
-3. Chờ 10 s cho STATS mới rồi mới xét người tiếp theo.
+Thời gian cả nhóm (người cuối xong). Mọi người nhận như nhau, trừ D; croc 1-1 đi thẳng được ($p$
+không giới hạn), trừ khi ghi khác. "Bench" là tên trường hợp trong bench V3, và chỗ đặt giới hạn.
 
-Quy tắc tự dừng gần $m^*$: mỗi lần một người rời hub, phần $y$ của những người còn lại tăng
-($\dfrac{y}{n-m}$), còn phần $x$ của người tiếp theo giảm. Khi người ở hub đã bị giới hạn bởi tốc
-độ hub nhận vào ($r = \dfrac{x}{m+1}$), điều kiện $1.5 \cdot \dfrac{x}{m+1} < \dfrac{x}{m+2}$ không
-bao giờ đúng, nên không ai chuyển thêm. Hệ số 1.5 làm quy tắc dừng sớm hơn $m^*$ một chút, để bù sai
-số đo và thời gian bắt tay.
+| Trường hợp | Bench | croc 1-1 lần lượt | croc 1-1 song song | hub | auto |
+|---|---|---|---|---|---|
+| **A**: $x$ nhỏ nhất, relay đủ cho mọi người ($n x \le y$) | `A`: $x$ ở máy gửi | $\dfrac{n s}{x}$ | $\dfrac{n s}{x}$ | $\dfrac{s}{x}$ | $\dfrac{s}{x}$: không chuyển ai (hub cho mỗi người $x$) |
+| **B**: $y$ nhỏ nhất, người gửi mạnh ($x \ge n z$) | `B`: $y$ ở relay | $\dfrac{n s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{n s}{y}$ | gần croc song song: mọi người chuyển dần, cách nhau 15 s |
+| **S**: $x$ và $y$ cùng cỡ ($y < n x$, $x < n y$) | `S`: $x$ ở máy gửi, $y$ ở relay | $\dfrac{n s}{x}$ | $\dfrac{n s}{x}$ | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}\right)$ | lý tưởng $\dfrac{(n+1) s}{x + y}$ tới $\dfrac{n s}{x + y}$ (mục 3.2); thực tế chậm hơn một chút |
+| **C**: $z$ nhỏ nhất, $n z \le \min(x, y)$ | `C`: $z$ ở từng máy nhận | $\dfrac{n s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ | $\dfrac{s}{z}$ cộng vài giây: mỗi người được thử croc 1-1 một lần, không nhanh hơn, quay về hub |
+| **C** với $n z > \min(x, y)$ | | $\dfrac{n s}{z}$ | $\max\left(\dfrac{n s}{x}, \dfrac{s}{z}\right)$ | $\max\left(\dfrac{s}{x}, \dfrac{n s}{y}, \dfrac{s}{z}\right)$ | như A, B hay S tùy $x$, $y$, nhưng không dưới $\dfrac{s}{z}$ |
+| **D**: một người chậm $z_1$, người khác nhanh | `D`: $z_1$ ở máy người nhận số 1 | tổng các $\dfrac{s}{w_k}$ | $\dfrac{s}{z_1}$ | $\dfrac{s}{z_1}$ | $\dfrac{s}{z_1}$ cộng vài giây (người chậm được thử croc 1-1 rồi về) |
+| **LAN**: người nhận cùng mạng với người gửi | chỉ khi chạy bench với người nhận ở cùng mạng với máy gửi (một lớp) | tốc độ LAN, lần lượt | tốc độ LAN | cần cả $x$ lẫn $y$ | chuyển ngay sang LAN (D26): gần croc song song |
+| Không đi thẳng được ($p_i$ nhỏ) | | $p_i$ thay vào $w_i$ | như trên | không đổi | quy tắc D25 đưa người đó về hub nếu croc 1-1 không nhanh hơn |
 
-**Người nhận cùng mạng với người gửi (D26).** Quy tắc trên không thấy được LAN: $x$ là tốc độ tải lên
-relay, nên trong cùng một lớp học (mọi người sau một router) không ai được chuyển, dù croc 1-1 sẽ đi
-LAN nhanh hơn nhiều. Vì vậy người nhận mà relay thấy có cùng IP công cộng với người gửi được chuyển
-sang 1-1 ngay sau `ready`, không cần quy tắc trên. Người đó không tính vào $m$ và không làm đóng băng
-$x$ (LAN không dùng đường lên của người gửi). Sau 15 s, đưa về hub nếu croc con không đi LAN (ví dụ hai nhà
-dùng chung IP do CGNAT), hoặc nếu nó chậm rõ rệt so với hub: $1.5 \times r_{LAN} < r_{hub}$, với
-$r_{hub}$ là tốc độ hub cao nhất của những người cùng mạng đã quay về hub (hoặc $x$ nếu chưa ai về).
-Mỗi lần chỉ người chậm nhất quay về, người tiếp theo ít nhất 15 s sau: các con LAN dùng chung một
-mạng, một người rời đi thì những người còn lại nhanh lên, và tốc độ hub của người vừa về là số đo
-thật để so lần sau. Cho cả lớp về cùng lúc thì hub phải chia cho cả lớp, trong khi mỗi người lại
-được so với tốc độ chỉ đúng cho một người. Bằng tốc độ thì ở lại:
-quay về tốn thời gian chuyển và thêm một người vào đường chung của hub, còn LAN không làm chậm ai.
-Trường hợp nó bắt được là Wi-Fi đông: mỗi bản LAN đi qua sóng hai lần ($2n s$), hub chỉ $(n+1)s$.
+Thời gian chờ trung bình mới cho thấy khác biệt ở D: croc 1-1 lần lượt làm mọi người sau người
+chậm phải chờ $\dfrac{s}{z_1}$, còn ba cách kia cho người nhanh xong ngay (hub có đệm đĩa nên người
+nhanh không chờ người chậm).
 
-**Đo $x$.** Không có phòng chờ nên người gửi đẩy file lên hub ngay khi mở phòng, trước khi ai vào.
-Đệm đĩa không chờ người nhận, nên tốc độ hub nhận vào trong những giây đầu chính là $x$ (trừ khi
-đường vào của relay còn hẹp hơn). Người gửi lấy $x$ từ STATS khi chưa có luồng 1-1 nào, và giữ nguyên
-số đó từ lúc luồng 1-1 đầu tiên chạy (sau đó hub chỉ còn nhận $\dfrac{x}{m+1}$). Nếu upload xong
-trước khi ai chuyển, dùng số đo cuối.
+**Tóm lại:**
 
-**Kiểm tra sau khi chuyển.** Số liệu của hub không cho biết người nhận chậm vì đường relay → người
-đó ($y_i$, croc đi thẳng sẽ giúp) hay vì đường xuống của chính họ ($z_i$, chuyển không giúp mà còn
-lấy bớt $x$ của người khác). Cũng không biết trước croc 1-1 có đi thẳng được không (với file dưới
-128 MiB croc chỉ thử LAN, không thử đi thẳng). Nên mỗi lần chuyển là một lần thử: tiến trình croc
-1-1 bên người gửi báo đường đi (LAN / đi thẳng / DERP / relay) và số byte đã gửi. Sau 15 s người
-gửi giữ 1-1 nếu tốc độ 1-1 ≥ 1.05 × tốc độ của người đó ở hub ngay trước khi chuyển, bất kể đường
-đi; nếu không thì đưa về hub (người đó bị giới hạn bởi $z_i$, hoặc relay công cộng / DERP chậm).
+| So với | auto nhanh hơn khi | auto bằng khi | auto chậm hơn khi |
+|---|---|---|---|
+| croc 1-1 lần lượt | $x$ hay $z$ là chỗ nghẽn (tới $n$ lần) | | $y$ là chỗ nghẽn, mỗi người chỉ thắng ít, và file ngắn: chuyển dần tốn thời gian |
+| croc 1-1 song song | $x$ là chỗ nghẽn (tới $n$ lần); $x$ và $y$ cùng cỡ với nhiều người nhận (cộng thêm $y$) | $z$ là chỗ nghẽn; LAN | $y$ là chỗ nghẽn: vài giây tới vài chục giây chuyển dần |
+| hub | $y$ là chỗ nghẽn và croc 1-1 đi được đường khác | $x$ là chỗ nghẽn | $z$ là chỗ nghẽn: vài giây thử croc 1-1 rồi quay về |
 
-Vì sao chỉ cần hơn 5%: chuyển một người đi đã trả lại phần $y$ của họ cho những người còn ở hub,
-nên người chuyển chỉ cần không thiệt; 5% là phần dư cho sai số đo và thời gian croc dựng kết nối.
+Ngoài tốc độ, multi-send luôn hơn croc 1-1: người gửi tải lên $s$ thay vì $n s$ (khi không ai
+chuyển), một mã cho cả nhóm, một danh sách duyệt và một báo cáo cuối ai đã nhận đủ.
 
-Croc 1-1 không đi qua relay của nhóm: tiến trình con dùng relay công cộng của croc (plan-v2 D20),
-theo thứ tự LAN → tailcat đi thẳng → relay công cộng. Relay công cộng và DERP (relay của Tailscale)
-là máy khác, không dùng $y$, nên chỉ cần xét tốc độ.
+## 5. Dự đoán cho bench của nhóm
 
-Đổi đường không mất dữ liệu: hai đường dùng chung định dạng file dở, nên đi tiếp từ chỗ đã nhận
-theo cả hai chiều (chỉ phần croc đã ghi sau chỗ hở đầu tiên bị gửi lại). Mỗi người chuyển sang 1-1
-tối đa một lần, để không đổi qua đổi lại.
+Giới hạn của nhóm (`docs/test-steps.md` §8): $x$ = 12 (A), $y$ = 15 (B, S), $x$ = 30 trong S
+(`SPLIT_X_MBIT`, mặc định $2y$), $z$ = 10 (C), $z_1$ = 5 (D); $n = 3$; file 130 MiB = 1 090 Mbit
+(`real`: 300 MiB = 2 517 Mbit). Phần không giới hạn lấy từ `iperf3` của lượt đầu: $x \approx 230$,
+$z$ = 25.8 (người nhận số 1), 47.8 (số 2), 137 (số 3); giả định croc 1-1 đi thẳng được (file từ
+128 MiB). Số giây, cả nhóm:
 
-**Vì sao croc 1-1 qua relay của nhóm luôn kém hub** (nên tiến trình con không dùng relay của nhóm).
-Với relay, mỗi người nhận tốn $s$ byte đường ra như
-nhau, dù hub gửi từ đĩa hay relay nối thẳng hai đầu croc. Khác nhau ở người gửi: hub cần người gửi
-tải lên $s$ một lần, croc 1-1 qua relay cần $s$ cho mỗi người. Vậy croc 1-1 chỉ có lợi khi nó
-**không** đi qua relay của nhóm.
+| Trường hợp | croc 1-1 lần lượt | croc 1-1 song song | hub | auto | auto làm gì |
+|---|---|---|---|---|---|
+| A | 273 | 273 | 91 | 91 | không chuyển ai |
+| B | 73 (42 + 23 + 8) | 42 | 218 | khoảng 55–70 | chuyển cả ba, lúc khoảng 10, 25, 40 s |
+| S | 115 | 109 | 218 | khoảng 105–110 (lý tưởng 73) | chuyển một người lúc 10 s, người thứ hai khi hub đã đủ file (khoảng 65 s) |
+| C | 327 | 109 | 109 | khoảng 115–120 | thử từng người rồi đưa về hub |
+| D | khoảng 250 | 218 | 218 | khoảng 225 | thử người chậm (và có thể người số 2) rồi đưa về |
+| real | 169 | 98 | 98–126 (tùy $y$) | khoảng 100–110 | chuyển người số 1 nếu hub cho họ chậm hơn |
+
+Điều cần thấy ở bench:
+
+- A: hub và auto nhanh gấp 3 lần croc 1-1 (đây là trường hợp multi-send được làm ra).
+- B: hub thua croc 1-1 rõ, auto lấy lại gần hết. Đây là chỗ chia đường có ích nhất.
+- S: auto nhanh gấp đôi hub. Với $n = 3$, quy tắc chỉ ngang croc 1-1 song song, chưa đạt mức lý
+  tưởng $x + y$: hệ số 1.5 và mỗi lần chuyển cách nhau 15 s tốn gần hết phần lời. Lợi thế lớn hơn
+  khi đông người nhận (mục 3.2).
+- C, D: auto chậm hơn hub vài giây (cái giá của việc thử). Nếu chậm hơn nhiều, quy tắc đang thử sai.
+
+Bench V3 đầu tiên (`bench-v3-firstrunbench`, chỉ 2 người nhận cuối cùng) đo croc 1-1 lần lượt (ép
+qua relay nhóm) và hub. Nó khớp phần đó của mô hình: A và C nhanh gấp 2.0 và 1.9 lần, B bằng nhau
+vì croc 1-1 bị ép đi qua cùng $y$. Nó không đo croc 1-1 song song và auto trong A–D, tức không đo
+việc chia đường; bench hiện tại đo cả hai.
+
+## 6. Cái giá
+
+- Relay cần chỗ trên đĩa cho mỗi phòng (giới hạn mỗi phòng và tổng). Trên Azure B1s dùng ổ tạm
+  4 GiB `/mnt`, đủ cho demo 1–2 GB.
+- Người gửi phải online tới người cuối (như croc song song): phòng sống theo kết nối của người gửi,
+  người gửi thoát thì dữ liệu trên đĩa relay bị xóa ngay.
+- Người nhận đi croc 1-1 thấy IP của người gửi; đường hub thì không.
+- Mỗi lần chuyển đường tốn vài giây, và quy tắc phải thử mới biết croc 1-1 có nhanh hơn không.
