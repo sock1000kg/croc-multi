@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,6 +287,68 @@ func TestReceiverBeforeSenderGetsNoSender(t *testing.T) {
 	r := connect(t, h, roomName(t))
 	r.send(frame{typ: tJoin, payload: joinPayload(roleReceiver, 0)})
 	r.expectError(errNoSender)
+}
+
+// heldFirstSend holds the hub's first Send on a connection (a sender's
+// JOIN_ACK) until release is closed, as a slow spool or network would.
+type heldFirstSend struct {
+	multihub.Conn
+	once    sync.Once
+	release chan struct{}
+}
+
+func (c *heldFirstSend) Send(b []byte) error {
+	c.once.Do(func() { <-c.release })
+	return c.Conn.Send(b)
+}
+
+// A receiver that joins before the sender has its JOIN_ACK must not reach the
+// sender first: a sender whose first frame is MEMBER_JOINED instead of
+// JOIN_ACK quits ("relay does not support multi-send").
+func TestReceiverJoiningBeforeSenderAck(t *testing.T) {
+	h := multihub.New(defaultConfig(t))
+	room := roomName(t)
+	sender, hubSide := multihub.Pipe()
+	t.Cleanup(func() { sender.Close() })
+	held := &heldFirstSend{Conn: hubSide, release: make(chan struct{})}
+	go h.Serve(room, held)
+	if err := sender.Send(encode(frame{typ: tJoin, payload: joinPayload(roleSender, 2)})); err != nil {
+		t.Fatal(err)
+	}
+
+	// The receiver gets in, or gets no-sender and retries, as a real one does.
+	var id uint16
+	for id == 0 {
+		r := connect(t, h, room)
+		r.send(frame{typ: tJoin, payload: joinPayload(roleReceiver, 0)})
+		select {
+		case f := <-r.frames:
+			switch {
+			case f.typ == tJoinAck:
+				id = ackID(t, f)
+			case f.typ != tError || f.payload[0] != errNoSender:
+				t.Fatalf("receiver got frame type %d (payload %x)", f.typ, f.payload)
+			}
+		case <-time.After(wait):
+			t.Fatal("no answer to the receiver's JOIN")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(held.release)
+
+	for _, want := range []uint8{tJoinAck, tMemberJoined} {
+		raw, err := sender.Receive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := decode(raw)
+		if f.typ != want {
+			t.Fatalf("sender got frame type %d, want %d", f.typ, want)
+		}
+		if want == tMemberJoined && binary.LittleEndian.Uint16(f.payload) != id {
+			t.Fatalf("MEMBER_JOINED for %x, want %d", f.payload, id)
+		}
+	}
 }
 
 func TestRoomFull(t *testing.T) {

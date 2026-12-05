@@ -26,6 +26,7 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8, total i
 		members:      make(map[uint16]*member),
 		nextID:       2,
 		maxReceivers: maxReceivers,
+		ready:        make(chan struct{}),
 	}
 
 	// Update the hub's room state
@@ -79,6 +80,12 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8, total i
 		}
 	}()
 
+	// From here the deferred cleanup closes every member, so receivers may
+	// be admitted. Their MEMBER_JOINED waits for hubRoom.ready.
+	hub.mu.Lock()
+	hubRoom.open = true
+	hub.mu.Unlock()
+
 	// Reply sender's JOIN_ACK
 	ack := encode(multiwire.Frame{
 		Type: multiwire.TypeJoinAck,
@@ -89,6 +96,7 @@ func (hub *Hub) serveSender(roomName string, c Conn, maxReceivers uint8, total i
 	if err := c.Send(ack); err != nil {
 		return err
 	}
+	close(hubRoom.ready)
 
 	// PING the sender every PingInterval, and send it STATS, until
 	// serveSender returns.

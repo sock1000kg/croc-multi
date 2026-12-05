@@ -71,6 +71,16 @@ type room struct {
 
 	// spool holds every DATA frame of the room, encoded, for its whole life.
 	spool *multispool.Spool
+
+	// open is set, under hub.mu, once the spool exists and the sender's
+	// cleanup is in place. Before that the room is only claimed: receivers
+	// get no-sender and retry.
+	open bool
+
+	// ready is closed once the sender has its JOIN_ACK. Receivers admitted
+	// earlier wait for it before MEMBER_JOINED, so the sender's first frame
+	// is always its JOIN_ACK.
+	ready chan struct{}
 }
 
 // Default limits, from docs/contracts.md §2.3. `croc relay` sets them with
