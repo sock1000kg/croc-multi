@@ -11,6 +11,7 @@ const (
 	ControlDone     = "done"     // receiver → sender: OK, Bytes, Token (multisession.DoneToken)
 	ControlFail     = "fail"     // receiver → sender: Reason
 	ControlDirect   = "direct"   // sender → receiver: switch to croc 1-1 with Secret
+	ControlHub      = "hub"      // sender → receiver: cancel the croc 1-1 child and resume on the hub (D25)
 )
 
 // Control is one DIRECT-frame JSON message. Fields are optional pointers

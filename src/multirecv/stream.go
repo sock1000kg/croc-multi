@@ -234,7 +234,7 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 				status("Chuyển sang nhận qua croc 1-1")
 				child = startDirect(loopCtx, cfg.direct, c.Secret, outDir, directRetries, cfg.retryDelay)
 				childDone = child.done
-			case c.Type == controlHub && receiver == nil:
+			case c.Type == multiwire.ControlHub && receiver == nil:
 				child.stop()
 				child, childDone = nil, nil
 				if err = toHub(""); err != nil {
