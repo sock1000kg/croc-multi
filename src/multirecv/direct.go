@@ -29,10 +29,6 @@ const (
 	directRetryDelay = 2 * time.Second
 )
 
-// controlHub is the sender's "go back to the hub" message (D25,
-// phan-cong-v2.md §3.1). TODO(L): use multiwire.ControlHub once T adds it.
-const controlHub = "hub"
-
 // errNoDirect is the result of a "direct" when no DirectFunc is set: the
 // receiver goes straight back to the hub as if croc 1-1 had failed.
 var errNoDirect = errors.New("croc 1-1 is not available in this build")

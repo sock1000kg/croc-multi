@@ -119,4 +119,8 @@ func TestControlJSON(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil || !reflect.DeepEqual(back, r) {
 		t.Fatalf("ready round trip: %s → %+v %v", b, back, err)
 	}
+	// "hub" carries no fields (contracts.md §3, D25).
+	if b, _ = json.Marshal(Control{Type: ControlHub}); !bytes.Equal(b, []byte(`{"t":"hub"}`)) {
+		t.Fatalf("hub JSON: %s", b)
+	}
 }

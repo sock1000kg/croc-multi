@@ -197,7 +197,7 @@ func TestDirectHubCommand(t *testing.T) {
 	// DATA sent before the switch arrives while croc 1-1 runs: dropped.
 	c.stream.feed(records[2:3])
 	time.Sleep(50 * time.Millisecond)
-	c.stream.ctrl <- multiwire.Control{Type: controlHub}
+	c.stream.ctrl <- multiwire.Control{Type: multiwire.ControlHub}
 	again := c.stream.expect(t, multiwire.ControlReady)
 	select {
 	case <-childCancelled:
