@@ -10,6 +10,11 @@ untouched; every correction is listed under the table.
 A run in which any receiver failed is left out of that case's medians and
 counted as failed: the group time of the others would understate it.
 
+A multi-send receiver that joined more than LATE_JOIN_S (20 s) after the
+round started, e.g. one that was stuck elsewhere, is timed from its join plus
+the normal join delay of the others in that round, and listed. Hand
+corrections in adjust.csv win over this.
+
 --without SLOTS (e.g. --without 2) summarises as if those receivers had never
 taken part, for a bench in which one dropped out: their multi-send rows go,
 and in croc 1-1 in turns their turn is cut out of the round, the turns after
@@ -20,6 +25,8 @@ import os
 import statistics
 import sys
 
+LATE_JOIN_S = float(os.environ.get("LATE_JOIN_S", 20))
+
 out = sys.argv[1]
 without = set()
 if len(sys.argv) > 3 and sys.argv[2] == "--without":
@@ -27,11 +34,13 @@ if len(sys.argv) > 3 and sys.argv[2] == "--without":
 rows = list(csv.DictReader(open(os.path.join(out, "results.csv"))))
 
 notes = []
+adjusted = set()
 adjust_path = os.path.join(out, "adjust.csv")
 if os.path.exists(adjust_path):
     for a in csv.DictReader(open(adjust_path)):
         for r in rows:
             if r["round"] == a["round"] and r["slot"] == a["slot"]:
+                adjusted.add((r["round"], r["slot"]))
                 notes.append(
                     f"round {r['round']} ({r['case']}, {r['method']}) r{r['slot']}: "
                     f"{r['seconds']} s -> {a['seconds'] + (' s' if a['seconds'] != 'failed' else '')}: {a['note']}"
@@ -40,6 +49,20 @@ if os.path.exists(adjust_path):
                     r["ok"] = "no"
                 else:
                     r["seconds"] = a["seconds"]
+
+for rnd in dict.fromkeys(r["round"] for r in rows):
+    rr = [r for r in rows if r["round"] == rnd and r["method"] == "multi" and r["ok"] == "yes" and r.get("ready")]
+    on_time = [float(r["ready"]) for r in rr if float(r["ready"]) <= LATE_JOIN_S]
+    usual = statistics.median(on_time) if on_time else 0.0
+    for r in rr:
+        joined = float(r["ready"])
+        if joined > LATE_JOIN_S and (r["round"], r["slot"]) not in adjusted:
+            new = float(r["seconds"]) - joined + usual
+            notes.append(
+                f"round {r['round']} ({r['case']}, multi) r{r['slot']}: {r['seconds']} s -> {new:.2f} s: "
+                f"joined late at {joined:.1f} s; timed from its join plus the usual {usual:.1f} s"
+            )
+            r["seconds"] = f"{new:.2f}"
 
 if without:
     kept = []
