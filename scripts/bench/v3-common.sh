@@ -78,7 +78,7 @@ turns() {
 # hide removes the relay password from croc output before it is saved.
 hide() {
 	if command -v perl >/dev/null; then
-		perl -pe 's/\Q$ENV{CROC_PASS}\E/****/g if length $ENV{CROC_PASS}'
+		perl -pe 'BEGIN { $| = 1 } s/\Q$ENV{CROC_PASS}\E/****/g if length $ENV{CROC_PASS}'
 	else
 		grep -v -F -- "${CROC_PASS:-}"
 	fi
