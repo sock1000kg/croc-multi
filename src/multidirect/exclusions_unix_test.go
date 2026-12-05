@@ -30,7 +30,7 @@ func TestSendFolderWithExclusions(t *testing.T) {
 	}
 	out := t.TempDir()
 	code := secret(t)
-	sendErr, recvErr, last := transfer(t, exe,
+	sendErr, recvErr, last, _ := transfer(t, exe,
 		Options{Relay: relay, RelayPass: relayPass, Secret: code, Paths: []string{src},
 			Exclusions: []string{"abs-link", "sub/fifo"}},
 		Options{Relay: relay, RelayPass: relayPass, Secret: code, OutDir: out})

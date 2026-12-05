@@ -132,7 +132,7 @@ func sidecars(dir string) []string {
 func TestDirectSucceeds(t *testing.T) {
 	var c *directCase
 	var gotSecret atomic.Value
-	c = runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c = runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onBytes func(int64)) error {
 		gotSecret.Store(secret)
 		return c.writeAll(out)
 	})
@@ -159,7 +159,7 @@ func TestDirectSucceeds(t *testing.T) {
 
 func TestDirectFailsThenHub(t *testing.T) {
 	var calls atomic.Int32
-	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onBytes func(int64)) error {
 		calls.Add(1)
 		return errors.New("exit status 1")
 	})
@@ -185,7 +185,7 @@ func TestDirectFailsThenHub(t *testing.T) {
 
 func TestDirectHubCommand(t *testing.T) {
 	childCancelled := make(chan struct{})
-	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onBytes func(int64)) error {
 		<-ctx.Done() // a croc child still transferring
 		close(childCancelled)
 		return ctx.Err()
@@ -217,7 +217,7 @@ func TestDirectHubCommand(t *testing.T) {
 
 func TestDirectSenderGone(t *testing.T) {
 	childCancelled := make(chan struct{})
-	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onBytes func(int64)) error {
 		<-ctx.Done()
 		close(childCancelled)
 		return ctx.Err()
@@ -264,7 +264,7 @@ func TestDirectUnavailable(t *testing.T) {
 func TestDirectCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	childCancelled := make(chan struct{})
-	c := runDirectCase(t, ctx, func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, ctx, func(ctx context.Context, secret, out string, onBytes func(int64)) error {
 		<-ctx.Done()
 		close(childCancelled)
 		return ctx.Err()
@@ -279,6 +279,36 @@ func TestDirectCancelled(t *testing.T) {
 	<-childCancelled
 	if !c.stats.kept {
 		t.Fatal("partials not kept")
+	}
+}
+
+// A run killed while on croc 1-1 reports what its children wrote (from the
+// children's status files), summed over a failed attempt and its retry: the
+// next run's resumed= must add up with this run's bytes=.
+func TestDirectCancelledReportsChildBytes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var attempts atomic.Int32
+	running := make(chan struct{})
+	c := runDirectCase(t, ctx, func(ctx context.Context, secret, out string, onBytes func(int64)) error {
+		if attempts.Add(1) == 1 {
+			onBytes(1000)
+			onBytes(3000)
+			return errors.New("croc 1-1 receiver: exit status 1")
+		}
+		onBytes(2000)
+		close(running)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	c.stream.expect(t, multiwire.ControlReady)
+	c.stream.ctrl <- multiwire.Control{Type: multiwire.ControlDirect, Secret: "s"}
+	<-running
+	cancel() // Ctrl+C
+	if err := c.wait(t); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if c.stats.Bytes != 5000 || c.stats.Resumed != 0 {
+		t.Fatalf("stats %+v, want bytes 5000", c.stats)
 	}
 }
 

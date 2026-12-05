@@ -112,7 +112,11 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 	var child *directRun        // non-nil while croc 1-1 runs
 	finished := false           // sidecar deleted after "done"
 	defer func() {
-		child.stop()
+		if child != nil {
+			// Ended while croc 1-1 ran: add what its children wrote.
+			child.stop()
+			written += child.bytes.Load()
+		}
 		stop()
 		if receiver != nil {
 			written = receiver.received

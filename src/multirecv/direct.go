@@ -15,13 +15,16 @@ package multirecv
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 )
 
 // DirectFunc runs croc 1-1 as a receiver with secret into outDir and returns
-// when the child exits (nil only for exit 0) or ctx is cancelled. The CLI
-// passes multidirect.Receive; tests pass a fake.
-type DirectFunc func(ctx context.Context, secret, outDir string) error
+// when the child exits (nil only for exit 0) or ctx is cancelled. onBytes
+// gets the file bytes this child has written so far (from its status file),
+// for the bench line of a run that ends while croc 1-1 runs. The CLI passes
+// multidirect.Receive; tests pass a fake.
+type DirectFunc func(ctx context.Context, secret, outDir string, onBytes func(int64)) error
 
 // Retries of a failed croc 1-1 child before going back to the hub (D22).
 const (
@@ -38,6 +41,7 @@ type directRun struct {
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the run has ended; err is then set
 	err    error
+	bytes  atomic.Int64 // file bytes written by every attempt so far
 }
 
 // startDirect runs run in the background, retrying a failure up to retries
@@ -55,7 +59,10 @@ func startDirect(ctx context.Context, run DirectFunc, secret, outDir string, ret
 		}
 		var err error
 		for attempt := 0; ; attempt++ {
-			if err = run(ctx, secret, outDir); err == nil || ctx.Err() != nil || attempt == retries {
+			// Each retry resumes, so its child counts only new bytes.
+			before := d.bytes.Load()
+			onBytes := func(n int64) { d.bytes.Store(before + n) }
+			if err = run(ctx, secret, outDir, onBytes); err == nil || ctx.Err() != nil || attempt == retries {
 				break
 			}
 			timer := time.NewTimer(delay)

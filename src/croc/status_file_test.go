@@ -11,7 +11,8 @@ import (
 )
 
 // The status file is what multi-send's route check reads (plan-v2 D25): after
-// a transfer it must name the path croc used and count every byte sent.
+// a transfer it must name the path croc used and count every byte sent. The
+// receiver's count is what a multi-send receiver reports for its 1-1 run.
 
 func TestStatusFileReportsRelayPathAndBytes(t *testing.T) {
 	relay := startTestRelay(t, 4)
@@ -31,10 +32,15 @@ func TestStatusFileReportsRelayPathAndBytes(t *testing.T) {
 	senderOpts.IsSender = true
 	senderOpts.RelayPorts = append([]string(nil), relay.allPorts...)
 	senderOpts.StatusFile = status
+	receiverOpts := common
+	receiverOpts.StatusFile = filepath.Join(t.TempDir(), "receiver-status.json")
 
-	runStatusTransfer(t, senderOpts, common, src, nil)
+	runStatusTransfer(t, senderOpts, receiverOpts, src, nil)
 	if got := readStatus(t, status); got != (Status{Path: StatusPathRelay, Bytes: size}) {
 		t.Fatalf("status = %+v, want path %q and %d bytes", got, StatusPathRelay, size)
+	}
+	if got := readStatus(t, receiverOpts.StatusFile); got != (Status{Path: StatusPathRelay, Bytes: size}) {
+		t.Fatalf("receiver status = %+v, want path %q and %d bytes", got, StatusPathRelay, size)
 	}
 }
 

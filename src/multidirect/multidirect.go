@@ -40,11 +40,11 @@ type Options struct {
 	Debug bool
 }
 
-// Status is what the sender's croc child last wrote to its status file
+// Status is what a croc child last wrote to its status file
 // (src/croc/status_file.go, D25).
 type Status struct {
 	Path  string `json:"path"`  // "lan" | "relay" | "direct" | "derp" | "" (not chosen yet)
-	Bytes int64  `json:"bytes"` // file data the child has sent so far
+	Bytes int64  `json:"bytes"` // file data the child has sent, or as a receiver written, so far
 }
 
 // Child lifetime (D22): on ctx cancel the child gets os.Interrupt, and is
@@ -80,21 +80,26 @@ func Send(ctx context.Context, o Options, onStatus func(Status)) error {
 
 // Receive runs croc 1-1 as the receiver into o.OutDir until the child exits
 // or ctx is cancelled. Partial files are kept either way, so running it again
-// resumes (D7).
-func Receive(ctx context.Context, o Options) error {
+// resumes (D7). onStatus, if not nil, works as for Send; Bytes is the file
+// data the child has written.
+func Receive(ctx context.Context, o Options, onStatus func(Status)) error {
 	if o.OutDir == "" {
 		return errors.New("multidirect: no output folder")
 	}
-	return run(ctx, o, true, nil)
+	return run(ctx, o, true, onStatus)
 }
 
 // ReceiveFunc adapts Receive to multirecv.DirectFunc, with the relay settings
 // of base.
-func ReceiveFunc(base Options) func(ctx context.Context, secret, outDir string) error {
-	return func(ctx context.Context, secret, outDir string) error {
+func ReceiveFunc(base Options) func(ctx context.Context, secret, outDir string, onBytes func(int64)) error {
+	return func(ctx context.Context, secret, outDir string, onBytes func(int64)) error {
 		o := base
 		o.Secret, o.OutDir = secret, outDir
-		return Receive(ctx, o)
+		var onStatus func(Status)
+		if onBytes != nil {
+			onStatus = func(s Status) { onBytes(s.Bytes) }
+		}
+		return Receive(ctx, o, onStatus)
 	}
 }
 
@@ -142,7 +147,7 @@ func runWith(ctx context.Context, exe string, o Options, receive bool, onStatus 
 	statusPath := filepath.Join(tempDir, statusFileName)
 	var last Status
 	report := func() {
-		if onStatus == nil || receive {
+		if onStatus == nil {
 			return
 		}
 		if s, ok := readStatus(statusPath); ok {
@@ -230,8 +235,8 @@ func command(ctx context.Context, exe, tempDir string, o Options, receive bool) 
 			}
 			args = append(args, p)
 		}
-		env = append(env, "CROC_MULTI_STATUS_FILE="+filepath.Join(tempDir, statusFileName))
 	}
+	env = append(env, "CROC_MULTI_STATUS_FILE="+filepath.Join(tempDir, statusFileName))
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = env
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }

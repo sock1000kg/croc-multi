@@ -1019,6 +1019,7 @@ func receive(c *cli.Context) (err error) {
 		ExtendedClipboard: c.Bool("extended-clipboard"),
 		NoUpdateCheck:     c.Bool("no-update-check"),
 		Transport:         croc.TransportAuto,
+		StatusFile:        os.Getenv("CROC_MULTI_STATUS_FILE"), // multi-send's 1-1 child only (plan-v2 D25)
 	}
 	if crocOptions.RelayAddress != models.DEFAULT_RELAY {
 		crocOptions.RelayAddress6 = ""
