@@ -14,6 +14,10 @@ type SendOptions struct {
 	Code          string             // trống thì tự sinh
 	ThrottleBps   int64              // 0 = không giới hạn
 	Progress      func(PeerProgress) // gọi mỗi khi có thay đổi từ từng người nhận
+	RouteMode     string             // --route: RouteModeAuto ("" too), RouteModeHub or RouteModeDirect (V1d)
+	Debug         bool               // keep the croc 1-1 child's output (multidirect.Options.Debug)
+
+	direct directPlan // set by Send (D21); sendSession tests set it directly
 }
 
 // PeerProgress is one event for the CLI's progress display, reported through

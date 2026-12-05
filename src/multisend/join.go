@@ -232,15 +232,22 @@ func (s *sendCoordinator) startPeer(e peerEvent) error {
 	sl.member = e.id
 	s.members[e.id] = sl
 	s.report(PeerProgress{ID: e.id, Name: e.name, ReceiverID: rid, State: "ready"})
-	if err := s.link.Send(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(e.id, k)}); err != nil {
-		return err
-	}
 	if sl.started.IsZero() {
 		sl.started = time.Now()
 	}
+	sl.hubMeter = rateMeter{} // STATS count per connection
 	peerCtx, cancel := context.WithCancel(s.ctx)
 	sl.cancel = cancel
 	s.workers.Go(func() { s.watchPeer(peerCtx, e.id) })
+	// A slot already on 1-1 comes back to a fresh croc child with a new
+	// secret (D22); --route direct moves everyone right away (D23).
+	if s.plan.ok && (sl.route == RouteDirect || s.mode == RouteModeDirect) {
+		return s.moveDirect(sl, false)
+	}
+	sl.route = RouteHub
+	if err := s.link.Send(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(e.id, k)}); err != nil {
+		return err
+	}
 	s.report(PeerProgress{ID: e.id, State: "started", Route: RouteHub, Total: s.session.TotalSize, Started: sl.started})
 	return nil
 }

@@ -47,14 +47,28 @@ func Send(ctx context.Context, opts SendOptions) error {
 	// The manifest (manifest.go): files and folders expanded into relative
 	// paths like "photos/2024/a.jpg", plus the empty folders to create.
 	// Built before connecting, so a bad path fails without touching the relay.
-	files, sources, emptyDirs, total, err := buildManifest(ctx, opts.Files, os.Stderr)
+	if !ValidRouteMode(opts.RouteMode) {
+		return fmt.Errorf("invalid route %q (auto, hub or direct)", opts.RouteMode)
+	}
+	m, err := buildManifestFull(ctx, opts.Files, os.Stderr)
 	if err != nil {
 		return err
 	}
-	session.Files, session.EmptyDirs, session.TotalSize = files, emptyDirs, total
+	session.Files, session.EmptyDirs, session.TotalSize = m.files, m.emptyDirs, m.total
+	// D21, checked once before any route decision.
+	opts.direct = directPlan{paths: opts.Files, exclusions: m.exclusions}
+	if opts.RouteMode != RouteModeHub {
+		opts.direct.ok, opts.direct.reason = directEligible(ctx, opts.Files, m)
+		if !opts.direct.ok {
+			if opts.RouteMode == RouteModeDirect {
+				return fmt.Errorf("--route direct is not possible for these files: %s", opts.direct.reason)
+			}
+			fmt.Fprintf(os.Stderr, "croc 1-1 route off for this send: %s\n", opts.direct.reason)
+		}
+	}
 	// From here on opts.Files is the expanded list: sendSession hands it to
 	// StreamFiles, whose fileIdx must be each file's Idx in the manifest.
-	opts.Files = sources
+	opts.Files = m.sources
 
 	link, err := multisession.Dial(ctx, opts.Relay, opts.RelayPass, code, multiwire.RoleSender, opts.Receivers, session.TotalSize)
 	if err != nil {
@@ -72,6 +86,26 @@ type slot struct {
 	member  uint16
 	started time.Time
 	done    bool
+	bytes   int64 // last progress from the receiver (includes resumed bytes)
+
+	// Route state (V1d, direct.go).
+	route         Route
+	moved         bool // moved to 1-1 once already (D23: at most once)
+	hubMeter      rateMeter
+	hubRateBefore float64
+	childCancel   context.CancelFunc // the croc child, while it runs
+	gen           int                // child generation; older events are ignored
+	directMeter   rateMeter
+	bytesAtMove   int64
+	path          string
+}
+
+// stopChild cancels the slot's croc child, if any (D22).
+func (sl *slot) stopChild() {
+	if sl.childCancel != nil {
+		sl.childCancel()
+		sl.childCancel = nil
+	}
 }
 
 type sendCoordinator struct {
@@ -89,6 +123,19 @@ type sendCoordinator struct {
 	workers  sync.WaitGroup
 	guesses  *guessLimiter
 	approver *approver
+
+	// Route state (V1d, direct.go).
+	mode       string
+	plan       directPlan
+	uploaded   bool
+	x          float64 // the sender's upload rate (D24)
+	xFrozen    bool
+	ingest     rateMeter
+	direct     int // slots on croc 1-1 now
+	checking   *slot
+	checkAt    time.Time
+	nextDecide time.Time
+	children   chan childEvent
 }
 
 func (s *sendCoordinator) report(p PeerProgress) {
@@ -116,10 +163,13 @@ func (s *sendCoordinator) handlePeer(e peerEvent) error {
 	}
 	msg := e.control
 	if e.err == nil && msg.Bytes != nil {
+		sl.bytes = *msg.Bytes
 		s.report(PeerProgress{ID: e.id, State: "receiving", Bytes: *msg.Bytes})
 	}
 	if e.err == nil {
 		switch msg.Type {
+		case multiwire.ControlReady:
+			return s.backToHub(e.id, sl, msg)
 		case multiwire.ControlDone:
 			if msg.OK == nil || !*msg.OK || !multisession.CheckDoneToken(s.session.DataKey, e.id, msg.Token) {
 				e.err = errors.New("done without a valid token")
@@ -137,6 +187,10 @@ func (s *sendCoordinator) handlePeer(e peerEvent) error {
 		}
 	}
 	sl.cancel()
+	sl.stopChild() // D22: no croc child outlives its receiver's hub link
+	if s.checking == sl {
+		s.checking = nil
+	}
 	delete(s.members, e.id)
 	sl.member = 0
 	if e.err != nil {
@@ -160,7 +214,11 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 	ctx, cancel := context.WithCancel(ctx)
 	s := sendCoordinator{ctx: ctx, link: link, code: code, session: session, opts: opts,
 		slots: make(map[string]*slot), members: make(map[uint16]*slot), pending: make(map[uint16]bool),
-		peers: make(chan peerEvent), guesses: newGuessLimiter()}
+		peers: make(chan peerEvent), guesses: newGuessLimiter(), children: make(chan childEvent),
+		mode: opts.RouteMode, plan: opts.direct}
+	if s.mode == "" {
+		s.mode = RouteModeAuto
+	}
 	// Closing the transport also releases blocked writes on cancellation.
 	stop := context.AfterFunc(ctx, func() { link.Close() })
 	defer func() {
@@ -185,6 +243,7 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 		upload <- uploadResult{n, err}
 	})
 	joins := make(chan []byte)
+	stats := make(chan multiwire.Stats, 4)
 	linkErr := make(chan error, 1)
 	s.workers.Go(func() {
 		for {
@@ -203,12 +262,21 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 				case <-ctx.Done():
 					return
 				}
+			case multiwire.TypeStats:
+				if st, err := multiwire.ParseStats(f.Payload); err == nil {
+					select {
+					case stats <- st:
+					default: // the coordinator is busy; the next report follows in 2 s
+					}
+				}
 			}
-			// MEMBER_LEFT is consumed in order on the peer queue; V1d uses STATS.
+			// MEMBER_LEFT is consumed in order on the peer queue.
 		}
 	})
-	uploaded := false
-	for !uploaded || s.done < opts.Receivers {
+	sendingSince := time.Now()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for !s.uploaded || s.done < opts.Receivers {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -218,7 +286,11 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 			if r.err != nil {
 				return r.err
 			}
-			uploaded = true
+			s.uploaded = true
+			if s.x == 0 {
+				// D24: the upload ended before a full window; use its average.
+				s.x = float64(r.bytes) / max(time.Since(sendingSince).Seconds(), 0.001)
+			}
 			s.report(PeerProgress{State: "uploaded", Bytes: r.bytes, Total: session.TotalSize})
 			if opts.Progress == nil {
 				fmt.Fprintf(os.Stderr, "Multi-send uploaded %d bytes\n", r.bytes)
@@ -229,6 +301,14 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 			}
 		case e := <-s.peers:
 			if err := s.handlePeer(e); err != nil {
+				return err
+			}
+		case st := <-stats:
+			s.onStats(st, time.Now())
+		case e := <-s.children:
+			s.onChild(e)
+		case now := <-ticker.C:
+			if err := s.tick(now); err != nil {
 				return err
 			}
 		}
