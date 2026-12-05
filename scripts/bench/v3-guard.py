@@ -4,10 +4,11 @@
 Runs beside the croc that v3-send.sh started with CROC_SECRET=CODE and ends
 it when waiting longer cannot help, writing why to MARKER:
 
-  seq    "absent": no receiver joined within ABSENT_S [60] (croc prints
+  seq    one croc 1-1 transfer (seq or par):
+         "absent": no receiver joined within ABSENT_S [60] (croc prints
          "Sending (" once one does); "stall": the transfer printed nothing
-         for STALL_S [120] (a tailcat path that set up but carries no data,
-         which croc never gives up on).
+         for STALL_S [120] (croc leaves a Tailcat path that carries no data
+         after 20 s, so this is the backstop).
   multi  "absent": after ABSENT_S, fewer than N receivers have joined and
          every one that joined is done.
 

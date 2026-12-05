@@ -161,71 +161,90 @@ Kết quả 05/12 (Windows, relay cục bộ, 300 MiB, `develop-v2` `cc9169a3` +
 
 `TestV2FullInMemory` (`src/multirecv/v2_integration_test.go`) chạy bài 1, 2, 6, 7 bằng `multisend.Send` và `multirecv.Receive` thật qua relay croc chạy trong cùng tiến trình (8 MiB, dưới 1 giây). `TestV2SenderRestart` cùng file chạy bài 5 và một người nhận chạy trước người gửi (chờ rồi vào; khoảng 5 giây vì người nhận thử lại mỗi 5 giây).
 
-## 8. Bench V3: croc 1-1 lần lượt so với multi-send, theo từng chỗ nghẽn (D dẫn)
+## 8. Bench V3: 4 cách gửi, theo từng chỗ nghẽn (D dẫn)
 
-Mỗi trường hợp ở `danh-doi.md` §3–5 được tạo bằng `tc` trên VM relay, nên không cần chờ mạng thật
-rơi vào đúng trường hợp. Mỗi trường hợp chạy hai cách: croc 1-1 cho từng người lần lượt (`seq`, thứ
-tự người nhận xoay vòng mỗi lượt) và multi-send (`multi`).
+Mỗi trường hợp ở `danh-doi.md` §4 được tạo bằng `tc`, nên không cần chờ mạng thật rơi vào đúng
+trường hợp. Mỗi trường hợp chạy 4 cách (bảng đầu `danh-doi.md`), thứ tự xoay vòng mỗi lượt:
 
-| Trường hợp | Giới hạn mặc định (Mbit/s) | File | croc 1-1 | multi-send |
-|---|---|---|---|---|
-| `real` | không | 300 MiB | như người dùng chạy: relay công cộng của croc, `auto` | `--route auto` |
-| `A` (x nhỏ) | người gửi → relay `X_MBIT=30` | 143 MiB | ép qua relay Azure (`--no-local --transport relay`) | `--route hub` |
-| `B` (y nhỏ) | relay → mọi người nhận cộng lại `Y_MBIT=40` | 190 MiB | như trên | như trên |
-| `C` (z nhỏ) | relay → mỗi người nhận `Z_MBIT=20` | 95 MiB | như trên | như trên |
-| `D` (một người chậm) | relay → người nhận số 1 `ZSLOW_MBIT=8`, người khác không giới hạn | 38 MiB | như trên | như trên |
+| Cách | Là gì |
+|---|---|
+| `seq` | croc 1-1 cho từng người lần lượt (thứ tự người nhận cũng xoay vòng) |
+| `par` | croc 1-1 cho mọi người cùng lúc |
+| `hub` | multi-send `--route hub` |
+| `auto` | multi-send như bản phát hành (`--route auto`): chuyển người nhận sang croc 1-1 khi nhanh hơn |
 
-File của A–D có kích thước để một lần truyền mất khoảng 40 s ở giới hạn của nó (`TRANSFER_S`): đủ
-dài để thời gian croc bắt tay và thời gian người nhận multi-send vào phòng chỉ là phần nhỏ. Chỉ cần
-một kích thước cho mỗi trường hợp: kết quả so sánh tỉ lệ thuận với kích thước file. `real` giữ
-300 MiB vì croc chỉ thử đi thẳng với file từ 128 MiB.
+croc 1-1 chạy như người dùng chạy: relay công cộng của croc, tự chọn đường (LAN, đi thẳng với file
+từ 128 MiB, relay), giống tiến trình croc 1-1 con của multi-send. Chỉ hub đi qua relay Azure. Vì vậy
+mỗi giới hạn đặt ở chỗ nó chặn được **mọi** đường:
 
-**Điều kiện trước khi bắt đầu:** relay `4.194.10.64` đang chạy bản có sửa lỗi hub `e22cb311`
-(nhánh `v2/D-v2-fixes`; bench cho người nhận vào phòng trước người gửi, đúng chỗ lỗi đó); mọi người
-build `croc` từ cùng một commit có `scripts/bench/` và đứng ở thư mục gốc của repo; mỗi người nhận ở
-một mạng khác nhau (relay phân biệt người nhận theo IP công cộng; cùng một lớp xem bước 7).
+| Trường hợp | Giới hạn (Mbit/s, mặc định) | Đặt ở đâu |
+|---|---|---|
+| `real` | không | |
+| `A` ($x$ nhỏ) | đường lên của người gửi `X_MBIT=30` | máy người gửi (`tc`, cần `sudo`) |
+| `B` ($y$ nhỏ) | relay → mọi người nhận cộng lại `Y_MBIT=40` | VM relay (qua SSH) |
+| `S` (chia đường) | đường lên người gửi `SPLIT_X_MBIT` (mặc định `2 × Y_MBIT`) và relay → người nhận `Y_MBIT` | máy người gửi và VM |
+| `C` ($z$ nhỏ) | đường xuống của mỗi người nhận `Z_MBIT=20` | máy từng người nhận (`tc`, cần `sudo`) |
+| `D` (một người chậm) | đường xuống của người nhận số 1 `ZSLOW_MBIT=8`, người khác không giới hạn | máy người nhận số 1 |
+
+File của mỗi trường hợp có kích thước để một lần truyền mất khoảng 40 s ở giới hạn của nó
+(`TRANSFER_S`), và ít nhất 130 MiB (`MIN_MB`): croc chỉ thử đi thẳng với file từ 128 MiB, và quy tắc
+chọn đường của multi-send cần vài chục giây (đo mỗi 10 s, kiểm tra sau 15 s). `real` dùng 300 MiB.
+Dự đoán cho từng trường hợp: `danh-doi.md` §5.
+
+**Điều kiện trước khi bắt đầu:**
+
+- Relay `4.194.10.64` chạy bản mới nhất của nhánh, và mọi người build `croc` từ cùng một commit có
+  `scripts/bench/` (bản có sửa lỗi người gửi vào phòng của người nhận vừa thoát, và tailcat không có
+  dữ liệu). Đứng ở thư mục gốc của repo.
+- **Người gửi và mọi người nhận chạy trong Linux hoặc WSL**, có `sudo`: bench dùng `tc` để giới hạn
+  đường của chính máy mình. Git Bash trên Windows không giới hạn được, nên người dùng Windows chạy
+  trong WSL (`wsl`, rồi clone và build `croc` trong đó). Chỉ khi `CASES` không có `C`, và người nhận
+  không phải số 1 hoặc `CASES` không có `D`, người nhận đó mới không cần `sudo`.
 
 ### Bước 1. Mọi người: tắt VPN và đo đường tới relay
 
 VPN (ProtonVPN) làm mỗi kết nối tới Azure chỉ còn 20–25 Mbit/s ở lượt đo đầu; tắt VPN thì một kết nối
-đạt khoảng 230 Mbit/s. VM có sẵn `iperf3` ở cổng 5201 (cài: `sudo apt install iperf3`; Windows: bản
-`iperf3.exe` chạy trong Git Bash).
+đạt khoảng 230 Mbit/s. VM có sẵn `iperf3` ở cổng 5201 (cài: `sudo apt install iperf3`).
 
 ```bash
 iperf3 -c 4.194.10.64 -p 5201 -t 5 -R   # người nhận: tốc độ tải xuống
 iperf3 -c 4.194.10.64 -p 5201 -t 5      # người gửi: tốc độ tải lên
 ```
 
-Gửi số `receiver` vào nhóm. Mỗi người nhận phải tải xuống nhanh hơn khoảng 1.5 × giới hạn lớn nhất
-(mặc định 40, nên cần từ 60 Mbit/s); nếu không, giới hạn không phải chỗ nghẽn. Người chậm hơn thì D
-hạ các giới hạn ở bước 2 (ví dụ một người chỉ có 45: `X_MBIT=20 Y_MBIT=25 Z_MBIT=12 ZSLOW_MBIT=5`).
+Gửi số `receiver` vào nhóm. Mỗi người nhận phải tải xuống nhanh hơn khoảng 1.5 × `Z_MBIT` và
+1.5 × `Y_MBIT`, và người gửi tải lên nhanh hơn khoảng 1.5 × `SPLIT_X_MBIT`; nếu không, giới hạn
+không phải chỗ nghẽn. Mạng chậm hơn thì D hạ các giới hạn ở bước 2. Lượt đầu của nhóm dùng
+`X_MBIT=12 Y_MBIT=15 Z_MBIT=10 ZSLOW_MBIT=5` (người nhận chậm nhất tải xuống 25.8 Mbit/s).
 
 ### Bước 2. D: chọn tên lượt đo và chia slot
 
-D chọn `BENCH_ID` (ít nhất 6 chữ thường, ví dụ `benchmot`) và gửi vào nhóm dòng này, cùng slot của
-từng người (1, 2, 3; **người số 1 là người bị giới hạn chậm ở trường hợp D**):
+D chọn `BENCH_ID` (ít nhất 6 chữ thường, ví dụ `benchhai`) và gửi vào nhóm hai dòng này, cùng slot
+của từng người (1, 2, 3; **người số 1 là người bị giới hạn chậm ở trường hợp D**):
 
 ```bash
-export RELAY=4.194.10.64:9009 BENCH_ID=benchmot N=3 RUNS=3 CASES="real A B C D"
+export RELAY=4.194.10.64:9009 BENCH_ID=benchhai N=3 RUNS=2 CASES="real A B S C D" METHODS="seq par hub auto"
+export X_MBIT=12 Y_MBIT=15 Z_MBIT=10 ZSLOW_MBIT=5
 ```
 
-Năm biến này phải giống nhau ở mọi người. Các giới hạn (`X_MBIT`…) chỉ người gửi cần.
+Mọi người dùng đúng hai dòng này (người nhận cần `Z_MBIT` và `ZSLOW_MBIT` để tự giới hạn). Muốn
+ngắn hơn, bớt `CASES` hoặc `METHODS`, nhưng mọi người phải giống nhau.
 
 ### Bước 3. Mỗi người nhận: chạy script nhận
 
 ```bash
-<dòng export của D>
+<hai dòng export của D>
 export CROC_PASS='<mật khẩu relay>'
 scripts/bench/v3-recv.sh 1     # số slot của mình: 1, 2 hoặc 3, không có dấu < >
 ```
 
-Script in `checking in (waits for the sender)...` rồi chờ; chạy trước hay sau người gửi đều được.
-Mỗi lượt xong in một dòng `round k (...): done`. File nhận được xóa sau mỗi lượt; log ở
-`~/croc-v3-<BENCH_ID>/`.
+Script hỏi mật khẩu `sudo` một lần (để giới hạn đường xuống trong C, và D với người số 1), in
+`checking in (waits for the sender)...` rồi chờ; chạy trước hay sau người gửi đều được. Mỗi lượt xong
+in một dòng `round k (...): done`. Script tự đặt và gỡ giới hạn, kể cả khi Ctrl+C. File nhận được xóa
+sau mỗi lượt; log ở `~/croc-v3-<BENCH_ID>/`.
 
 ### Bước 4. D: chạy script gửi
 
-D cần SSH vào VM để đặt giới hạn (khóa `~/.ssh/azure_rsa` như lúc deploy, và IP của D nằm trong
+D cần SSH vào VM để đặt giới hạn $y$ (khóa `~/.ssh/azure_rsa` như lúc deploy, và IP của D nằm trong
 `ssh_allowed_cidr`). Kiểm tra trước:
 
 ```bash
@@ -235,30 +254,32 @@ ssh -i ~/.ssh/azure_rsa croc@4.194.10.64 sudo tc qdisc show
 Rồi:
 
 ```bash
-<dòng export của bước 2>
+<hai dòng export của bước 2>
 export CROC_PASS='<mật khẩu relay>'
 scripts/bench/v3-send.sh
 ```
 
-Đầu tiên là lượt điểm danh: một multi-send nhỏ (1 MiB) mà mọi người nhận vào; script in IP công cộng
-của từng người (`r1: …`, `r2: …`) và dùng chúng cho giới hạn từng người. Nếu hai người cùng IP, script
-cảnh báo: C và D sẽ không đúng.
+Script hỏi mật khẩu `sudo` một lần (để giới hạn đường lên trong A và S). Đầu tiên là lượt điểm
+danh: một multi-send nhỏ (1 MiB) mà mọi người nhận vào; script in IP công cộng của từng người
+(`r1: …`, `r2: …`) và giới hạn $y$ theo các IP đó.
 
 ### Bước 5. Trong lúc chạy
 
-Người gửi in từng lượt: `== round k: run r, case C, seq, 95 MiB`, rồi thời gian xong của từng
-người nhận (tính từ đầu lượt). Script tự đặt giới hạn trên VM khi đổi trường hợp và gỡ khi xong,
-kể cả khi Ctrl+C. Với mặc định và 3 người nhận, mỗi lượt (5 trường hợp × 2 cách) mất khoảng 15 phút,
-`RUNS=3` khoảng 45 phút. Không dùng mạng cho việc khác trong lúc đo.
+Người gửi in từng lượt: `== round k: run r, case C, par, 130 MiB`, rồi thời gian xong của từng
+người nhận (tính từ đầu lượt), và với multi-send thì đường mỗi người đã đi (`hub`, hay `1-1` cùng
+LAN, đi thẳng, DERP, relay). Script tự đặt và gỡ giới hạn khi đổi trường hợp, kể cả khi Ctrl+C. Với
+giới hạn của nhóm, mỗi lượt (6 trường hợp × 4 cách) mất khoảng 70 phút, `RUNS=2` khoảng 2 tiếng
+rưỡi. Không dùng mạng cho việc khác trong lúc đo.
 
 ### Bước 6. Kết quả
 
-Cuối cùng người gửi in bảng: thời gian cả nhóm (người cuối xong) và thời gian chờ trung bình, lấy
-trung vị qua các lượt, và tỉ lệ multi / seq. Chi tiết ở `bench-v3-<BENCH_ID>/results.csv`: mọi thời
-gian tính từ đầu lượt (với `seq`, người thứ k gồm cả thời gian chờ k − 1 người trước); `route`/`path`
-là đường multi-send đã đi (hub hay 1-1, và LAN, kết nối thẳng, DERP, relay); `ready` là lúc người
-nhận multi-send vào phòng (người nhận chờ người gửi thử lại mỗi 5 s, nên có thể trễ tới 5 s; croc 1-1
-thử lại mỗi giây). Log từng lượt nằm cạnh, đã che mật khẩu. Chép bảng và file CSV vào `docs/bench.md`.
+Cuối cùng người gửi in bảng: thời gian cả nhóm (người cuối xong) và thời gian chờ trung bình của
+từng cách, lấy trung vị qua các lượt; multi-send auto nhanh hay chậm hơn mấy lần so với từng cách
+còn lại; và đường mà người nhận của auto đã đi. So với dự đoán ở `danh-doi.md` §5. Chi tiết ở
+`bench-v3-<BENCH_ID>/results.csv`: mọi thời gian tính từ đầu lượt (với `seq`, người thứ k gồm cả
+thời gian chờ k − 1 người trước); `ready` là lúc người nhận multi-send vào phòng (người nhận chờ người
+gửi thử lại mỗi 5 s, nên có thể trễ tới 5 s). Log từng lượt nằm cạnh, đã che mật khẩu. Chép bảng và
+file CSV vào `docs/bench.md`.
 
 ### Bước 7. Khi có sự cố
 
@@ -266,9 +287,9 @@ Người gửi tự xử lý các sự cố hay gặp (`scripts/bench/v3-guard.p
 
 | Sự cố | Bench tự làm |
 |---|---|
-| Lượt croc 1-1 hỏng ngay (`EOF`: người gửi vào đúng lúc lần thử trước của người nhận đang thoát) | Thử lại lượt đó, tối đa 5 lần (`note`: `tries=N`) |
+| Lượt croc 1-1 hỏng ngay (`EOF`: người gửi vào đúng lúc lần thử trước của người nhận đang thoát; croc mới tự vào lại phòng, nên hiếm) | Thử lại lượt đó, tối đa 5 lần (`note`: `tries=N`) |
 | Người nhận không vào lượt croc 1-1 trong `ABSENT_S` (60 s) | Bỏ lượt (`absent`) |
-| Lượt croc 1-1 không in gì trong `STALL_S` (120 s): tailcat dựng xong nhưng không có dữ liệu, croc không tự chuyển sang relay | Dừng lượt (`stall`), rồi gửi người nhận 1 MiB cùng mã để script của họ đi tiếp, không lệch lượt |
+| Lượt croc 1-1 không in gì trong `STALL_S` (120 s) (croc mới tự rời tailcat không có dữ liệu sau 20 s, nên hiếm) | Dừng lượt (`stall`), rồi gửi người nhận 1 MiB cùng mã để script của họ đi tiếp, không lệch lượt |
 | Lượt multi-send thiếu người nhận | Kết thúc khi mọi người đã vào đều xong và đã chờ `ABSENT_S` (`absent`) |
 
 Lượt chạy có người hỏng hoặc vắng không được tính vào trung vị (cột `failed runs`). Nếu một người
@@ -286,14 +307,15 @@ hỏng); bảng tóm tắt liệt kê mọi sửa đổi.
 |---|---|
 | Máy một người nhận tắt rồi bật lại | Chạy lại `v3-recv.sh <slot>` với `FROM_ROUND=<lượt người gửi đang chạy>` |
 | Người gửi dừng giữa chừng | Mọi người chạy lại với cùng `BENCH_ID` và `FROM_ROUND=<lượt chưa xong>` |
-| Script người gửi bị kill hẳn, giới hạn còn trên VM | `ssh -i ~/.ssh/azure_rsa croc@4.194.10.64 sudo bash -s -- off < scripts/bench/shape.sh` |
+| Script bị kill hẳn, giới hạn còn lại | Trên VM: `ssh -i ~/.ssh/azure_rsa croc@4.194.10.64 sudo bash -s -- off < scripts/bench/shape.sh`; trên máy mình: `sudo bash scripts/bench/limit.sh off` |
 | Lượt điểm danh không xong | Kiểm tra mỗi người một slot khác nhau và cùng `BENCH_ID`, `N` |
-| Không SSH được vào VM (máy gửi chạy WSL: MTU, xem dưới) | Chạy không giới hạn: `NO_SHAPE=1` (chỉ `real` còn ý nghĩa) |
-| Cả nhóm ở cùng một lớp | C và D không làm được (cùng IP). Chạy `CASES="real" NO_SHAPE=1` |
+| Không SSH được vào VM (máy gửi chạy WSL: MTU, xem dưới) | Bỏ B và S: `CASES="real A C D"` |
+| Một người nhận không có Linux/WSL hay `sudo` | Script của người đó dừng ngay và báo; bỏ C (và D nếu là người số 1) khỏi `CASES` của mọi người |
+| Cả nhóm ở cùng một lớp | Chạy được: giới hạn đặt ở từng máy, $y$ đặt cho cả lớp. Người nhận cùng IP công cộng với người gửi thì multi-send auto chuyển họ sang LAN ngay (D26) |
 | Muốn biết croc kẹt ở đâu | Chạy với `CROC_DEBUG=1`: log từng lượt có thêm dòng `--debug` của croc |
 
 **MTU của máy gửi chạy WSL2:** nếu WSL khởi động lúc VPN đang bật, `eth0` giữ MTU nhỏ (1280) và
-tailcat (case `real`) đứng ở 0 byte; MTU quá lớn (1492, 1500) thì SSH tới VM và git bị treo. Bench
+tailcat đứng ở 0 byte (croc mới tự chuyển sang relay sau 20 s, nhưng chậm hơn); MTU quá lớn (1492, 1500) thì SSH tới VM và git bị treo. Bench
 đầu tiên chạy được với `sudo ip link set eth0 mtu 1400` (mất khi WSL khởi động lại).
 
 ## 9. Dọn dẹp (D)

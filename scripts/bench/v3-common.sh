@@ -9,7 +9,9 @@
 trap 'exit 130' INT TERM
 
 : "${BENCH_ID:?set BENCH_ID (v3-send.sh prints it)}"
-: "${N:=3}" "${RUNS:=3}" "${CASES:=real A B C D}"
+: "${N:=3}" "${RUNS:=2}" "${CASES:=real A B S C D}" "${METHODS:=seq par hub auto}"
+: "${X_MBIT:=30}" "${Y_MBIT:=40}" "${Z_MBIT:=20}" "${ZSLOW_MBIT:=8}"
+: "${SPLIT_X_MBIT:=$((2 * Y_MBIT))}"
 if ! [[ $BENCH_ID =~ ^[a-z]{6,}$ ]]; then
 	echo "BENCH_ID must be at least 6 lowercase letters" >&2
 	exit 2
@@ -19,8 +21,15 @@ if ! [[ $N =~ ^[1-9]$ ]]; then
 	exit 2
 fi
 for c in $CASES; do
-	case $c in real | A | B | C | D) ;; *)
-		echo "unknown case $c (real, A, B, C, D)" >&2
+	case $c in real | A | B | S | C | D) ;; *)
+		echo "unknown case $c (real, A, B, S, C, D)" >&2
+		exit 2
+		;;
+	esac
+done
+for m in $METHODS; do
+	case $m in seq | par | hub | auto) ;; *)
+		echo "unknown method $m (seq, par, hub, auto)" >&2
 		exit 2
 		;;
 	esac
@@ -30,21 +39,55 @@ done
 # so is the check-in.
 : "${FROM_ROUND:=1}"
 
-# plan prints one round per line: "index run case method". Methods alternate
-# their order every run, so a slow drift of the network does not always
-# favour the same one.
+# plan prints one round per line: "index run case method". The methods'
+# order rotates every run, so a slow drift of the network does not always
+# favour the same one. Methods (the table atop danh-doi.md):
+#   seq   croc 1-1 in turns, receiver after receiver
+#   par   croc 1-1 to every receiver at once
+#   hub   multi-send kept on the hub (--route hub)
+#   auto  multi-send as shipped (--route auto)
 plan() {
-	local i=0 run c m methods
+	local i=0 run c m k
+	local -a all methods
+	read -r -a all <<<"$METHODS"
 	for run in $(seq "$RUNS"); do
-		methods="seq multi"
-		if ((run % 2 == 0)); then methods="multi seq"; fi
+		methods=()
+		for k in "${!all[@]}"; do
+			methods+=("${all[(k + run - 1) % ${#all[@]}]}")
+		done
 		for c in $CASES; do
-			for m in $methods; do
+			for m in "${methods[@]}"; do
 				i=$((i + 1))
-				((i >= FROM_ROUND)) && echo "$i $run $c $m"
+				if ((i >= FROM_ROUND)); then echo "$i $run $c $m"; fi
 			done
 		done
 	done
+}
+
+# Limits on this machine's own link (limit.sh, through sudo): the sender's
+# upload x, a receiver's download z. limit_start asks for the sudo password
+# once and keeps it fresh; limit applies a limit when it changes.
+limit_now=""
+limit_keep=""
+limit_start() {
+	if ! command -v tc >/dev/null || ! command -v ip >/dev/null; then
+		echo "this bench limits $1 on this machine with tc: run it in Linux or WSL (not Git Bash or macOS), or set NO_SHAPE=1 for a dry run" >&2
+		return 1
+	fi
+	echo "sudo is needed to limit $1 (tc):"
+	sudo -v || return 1
+	(while sleep 50; do sudo -n -v 2>/dev/null || exit; done) &
+	limit_keep=$!
+	limit off
+}
+limit() {
+	[ "$*" != "$limit_now" ] || return 0
+	sudo -n bash "$here/limit.sh" "$@"
+	limit_now=$*
+}
+limit_stop() {
+	if [ -n "$limit_now" ]; then sudo -n bash "$here/limit.sh" off || true; fi
+	if [ -n "$limit_keep" ]; then kill "$limit_keep" 2>/dev/null || true; fi
 }
 
 # letters writes a number in a-z.
@@ -108,7 +151,7 @@ show() {
 			(my $s = $cur) =~ s/^\s+|\s+$//g;
 			$s = substr $s, 0, 140;
 			my $quiet = time - $seen >= $every ? sprintf("  (no new output for %ds)", time - $seen) : "";
-			printf STDERR "      %4ds  %s%s\n", time - $t0, $s, $quiet;
+			printf STDERR "      %s%4ds  %s%s\n", $ENV{SHOW_PREFIX} // "", time - $t0, $s, $quiet;
 		}
 	' "${SHOW_EVERY:-10}"
 }

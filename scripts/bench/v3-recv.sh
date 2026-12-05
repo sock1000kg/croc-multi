@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # One receiver of the V3 bench (docs/test-steps.md §8). Walks the same rounds
-# as v3-send.sh and receives each: its own croc 1-1 turn, or the multi-send
-# room. Copy the settings v3-send.sh prints, then:
+# as v3-send.sh and receives each: its own croc 1-1 transfer (seq, par), or
+# the multi-send room (hub, auto). Copy the settings v3-send.sh prints, then:
 #
 #   CROC_PASS=... scripts/bench/v3-recv.sh SLOT        # SLOT = 1..N
 #
 # A round is retried until the sender is there (or ROUND_TIMEOUT seconds),
 # so receivers can start in any order. Files are deleted after each round.
+#
+# In case C every receiver limits its own download to Z_MBIT, and in case D
+# r1 limits it to ZSLOW_MBIT (limit.sh, with sudo): a limit on the receiver
+# bounds every path, the hub as well as croc 1-1. Those receivers need Linux
+# or WSL; Git Bash on Windows cannot limit its download.
 set -uo pipefail
 slot=${1:?usage: v3-recv.sh SLOT (1..N)}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,17 +33,31 @@ mkdir -p "$work"
 log=$work/recv-$slot.log
 echo "receiver $slot: log in $log"
 
+# z_for CASE prints this receiver's download limit in CASE, or nothing.
+z_for() {
+	case $1 in
+	C) echo "$Z_MBIT" ;;
+	D) if ((slot == 1)); then echo "$ZSLOW_MBIT"; fi ;;
+	esac
+}
+z_shape=no
+if [ -z "${NO_SHAPE:-}" ]; then
+	for c in $CASES; do [ -z "$(z_for "$c")" ] || z_shape=yes; done
+fi
+if [ $z_shape = yes ]; then
+	limit_start "this receiver's download (case C$( ((slot == 1)) && echo ' and D'))" || exit 1
+fi
+trap 'limit_stop' EXIT
+
 # receive DIR CASE METHOD CODE runs croc once.
 receive() {
 	local dir=$1 c=$2 m=$3
-	if [ "$m" = multi ]; then
+	if [ "$m" = hub ] || [ "$m" = auto ]; then
 		CROC_SECRET=$4 "$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" --out "$dir" --name "r$slot" --multi
-	elif [ "$c" = real ]; then
+	else
 		# croc 1-1 as people run it: croc's public relays, whose password is
 		# not ours.
 		env -u CROC_PASS CROC_SECRET="$4" "$CROC" ${debug[@]+"${debug[@]}"} --yes --ignore-stdin --out "$dir"
-	else
-		CROC_SECRET=$4 "$CROC" ${debug[@]+"${debug[@]}"} --yes --ignore-stdin --relay "$RELAY" --out "$dir"
 	fi
 }
 
@@ -62,7 +81,14 @@ if ((FROM_ROUND == 1)); then
 fi
 
 while read -r i run c m; do
-	if [ "$m" = seq ]; then code=$(code "$i" "$slot"); else code=$(code "$i" 0); fi
+	case $m in
+	seq | par) code=$(code "$i" "$slot") ;;
+	*) code=$(code "$i" 0) ;;
+	esac
+	if [ $z_shape = yes ]; then
+		z=$(z_for "$c")
+		if [ -n "$z" ]; then limit down "$z"; else limit off; fi
+	fi
 	dir=$work/round-$i
 	deadline=$((SECONDS + ROUND_TIMEOUT))
 	ok=failed
@@ -73,7 +99,7 @@ while read -r i run c m; do
 			ok=done
 			break
 		fi
-		sleep 1 # no sender yet (croc 1-1 exits at once; multi-send after ~25 s)
+		sleep 1 # no sender yet (croc 1-1 gives up after 5 s; multi-send after ~25 s)
 	done
 	rm -rf "$dir"
 	echo "round $i (run $run, case $c, $m): $ok"
