@@ -17,13 +17,12 @@ import (
 )
 
 const (
-	tailcatFeature                  = "experimental-tailcat-v1"
-	tailcatRequiredFeature          = "experimental-tailcat-required-v1"
-	tailcatSetupTimeout             = 30 * time.Second
-	tailcatStatusReady              = "ready"
-	tailcatStatusFallback           = "fallback"
-	selectedTransportTailcat        = 1
-	autoTailcatThresholdBytes int64 = 128 * 1024 * 1024
+	tailcatFeature           = "experimental-tailcat-v1"
+	tailcatRequiredFeature   = "experimental-tailcat-required-v1"
+	tailcatSetupTimeout      = 30 * time.Second
+	tailcatStatusReady       = "ready"
+	tailcatStatusFallback    = "fallback"
+	selectedTransportTailcat = 1
 	// stagedRelayDelay is the head start Tailcat gets before the sender also
 	// opens the relay; whichever is ready first carries the transfer. Upstream
 	// uses 350 ms, which a nearby relay always wins against Tailcat's DERP
@@ -67,6 +66,10 @@ type tailcatAttemptState struct {
 	statusOnce    sync.Once
 	statusErr     error
 }
+
+// autoTailcatThresholdBytes is the transfer size from which an auto-transport
+// sender offers Tailcat (a variable only so tests can lower it).
+var autoTailcatThresholdBytes int64 = 128 * 1024 * 1024
 
 var errTailcatSetupFinished = errors.New("Tailcat setup finished after transport selection")
 
@@ -227,7 +230,7 @@ func (c *Client) pakeFeatures() []string {
 }
 
 func (c *Client) localTailcatSupported() bool {
-	if c.Options.Transport == TransportRelay || c.Options.OnlyLocal || !c.dataTransport().Available() {
+	if c.Options.Transport == TransportRelay || c.Options.OnlyLocal || !c.dataTransport().Available() || c.tailcatGivenUp() {
 		return false
 	}
 	if !c.Options.IsSender || c.Options.Transport == TransportDERP {
@@ -295,7 +298,7 @@ func (c *Client) listenTailcatData(ctx context.Context) (tailcatDataListener, er
 func (c *Client) startTailcatPreparation() {
 	dataTransport := c.dataTransport()
 	transport, ok := dataTransport.(tailcatPreparingTransport)
-	if !ok || !dataTransport.Available() || c.Options.Transport == TransportRelay || c.Options.OnlyLocal {
+	if !ok || !dataTransport.Available() || c.Options.Transport == TransportRelay || c.Options.OnlyLocal || c.tailcatGivenUp() {
 		return
 	}
 	if c.Options.Transport == TransportAuto && c.tailcat.transferBytes.Load() < autoTailcatThresholdBytes {

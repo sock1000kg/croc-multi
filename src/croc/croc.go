@@ -273,6 +273,13 @@ type Client struct {
 	// be read from any goroutine. A receiver does not count small files that
 	// arrive packed in a bundle.
 	statusBytes atomic.Int64
+	// dataSendsInFlight and dataSendProgress (unix ns of the last send that
+	// started from idle or returned) let watchTailcatDataStall find a send
+	// blocked on a Tailcat path that carries no data; tailcatStalled then
+	// keeps every later attempt of this transfer on the relay.
+	dataSendsInFlight atomic.Int32
+	dataSendProgress  atomic.Int64
+	tailcatStalled    atomic.Bool
 	// localRelayPort is the control port of the ephemeral local relay started by
 	// setupLocalRelay(). It is captured before any goroutines that might
 	// overwrite c.Options.RelayPorts are launched.
@@ -584,6 +591,8 @@ type transferAttemptState struct {
 	control        *comm.Comm
 	once           sync.Once
 	tailcat        tailcatAttemptState
+	// tailcatStallWatch starts watchTailcatDataStall once per attempt.
+	tailcatStallWatch sync.Once
 }
 
 func (a *transferAttemptState) report(err error) {
@@ -3630,6 +3639,7 @@ func (c *Client) updateState(attempt *transferAttemptState) (err error) {
 	state := c.lifecycleSnapshot()
 	if c.Options.IsSender && state.RecipientRequested && !state.FileTransferred {
 		log.Debug("start sending data!")
+		c.watchTailcatDataStall(attempt)
 
 		c.startSendProgress()
 
@@ -3947,7 +3957,10 @@ func (c *Client) sendData(i int, dataConn *comm.Comm, fread *os.File, queue *req
 				return
 			}
 			encryptedBuffer = dataToSend
-			if err = dataConn.Send(dataToSend); err != nil {
+			c.dataSendBegin()
+			err = dataConn.Send(dataToSend)
+			c.dataSendEnd()
+			if err != nil {
 				if c.ctxErr() == nil {
 					attempt.report(transferDisconnectError{err: err})
 				}
