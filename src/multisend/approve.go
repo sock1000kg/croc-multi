@@ -19,11 +19,12 @@ const promptGap = 3 * time.Second
 var askApproval = utils.GetInputContext
 
 type approver struct {
-	ctx      context.Context                                          // a context that ends with lobby
-	ask      func(ctx context.Context, prompt string) (string, error) // = utils.GetInputContext; tests swap it with sth else, so its passed in
-	promptMu sync.Mutex                                               // held for the WHOLE question: one prompt at a time
-	lastEnd  time.Time                                                // when the last answer arrived (guarded by promptMu)
-	refused  map[string]bool                                          // key: name + "|" + host (guarded by promptMu)
+	pause, resume func()
+	ctx           context.Context                                          // a context that ends with the session
+	ask           func(ctx context.Context, prompt string) (string, error) // = utils.GetInputContext; tests swap it with sth else, so its passed in
+	promptMu      sync.Mutex                                               // held for the WHOLE question: one prompt at a time
+	lastEnd       time.Time                                                // when the last answer arrived (guarded by promptMu)
+	refused       map[string]bool                                          // key: name + "|" + host (guarded by promptMu)
 }
 
 func (a *approver) approve(info multisession.ReceiverInfo) bool {
@@ -47,11 +48,20 @@ func (a *approver) approve(info multisession.ReceiverInfo) bool {
 		}
 	}
 
+	if a.ctx.Err() != nil {
+		return false
+	}
+	if a.pause != nil {
+		a.pause()
+	}
 	answer, err := a.ask(
 		a.ctx,
 		fmt.Sprintf("Cho %q (%s) nhận file? (y/N)", info.Name, info.Addr),
 	)
 
+	if a.resume != nil {
+		a.resume()
+	}
 	a.lastEnd = time.Now()
 
 	if err != nil {

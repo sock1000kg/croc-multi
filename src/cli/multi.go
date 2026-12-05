@@ -39,11 +39,6 @@ func multiSendFlags() []cli.Flag {
 			Name:  "approve",
 			Usage: "prompt to approve each receiver before file transfer",
 		},
-		&cli.DurationFlag{
-			Name:  "timeout",
-			Value: 10 * time.Minute,
-			Usage: "max time to wait for receivers to be ready (0 = no limit)",
-		},
 	}
 }
 
@@ -72,14 +67,14 @@ func registerMultiSend(app *cli.App) {
 	}
 }
 
-// sendMulti là hàm điều khiển chính phía gửi (sẽ kết nối với src/multisend ở M1c)
+var errMultiSendInterrupted = errors.New("multi-send interrupted")
+
 func sendMulti(c *cli.Context) error {
 	// Set the debug level based on CLI
 	setDebugLevel(c)
 
 	receivers := c.Int("receivers")
 	approve := c.Bool("approve")
-	timeout := c.Duration("timeout")
 	files := c.Args().Slice()
 
 	if c.String("text") != "" {
@@ -109,8 +104,11 @@ Or enable classic mode:      croc --classic
 
 	ui := newSendUI(receivers)
 	ui.startTicker()
-	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Timeout: timeout, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update})
+	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume})
 	ui.finish(err)
+	if err != nil && c.Context.Err() != nil {
+		return errMultiSendInterrupted
+	}
 	return err
 }
 

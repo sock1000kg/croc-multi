@@ -21,8 +21,8 @@
 // # What lives here
 //
 //   - client.go: Send, the full flow behind `croc send --receivers N`: dial the
-//     relay, authenticate each receiver as it joins, wait for N "ready",
-//     stream the files, then wait for every "done"/"fail".
+//     relay, authenticate each receiver as it joins, stream to the hub immediately,
+//     and keep each receiver slot until all N finish.
 //   - sender.go: StreamFiles, the loop that reads files, cuts them into 32 KB
 //     chunks, hashes them, encrypts each record once, and hands the ciphertext
 //     to a caller-supplied emit function (later: "send a DATA frame to the hub").

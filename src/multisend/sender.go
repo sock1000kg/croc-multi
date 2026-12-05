@@ -65,10 +65,7 @@ func StreamFiles(ctx context.Context, files []string, dataKey []byte, emit func(
 				return totalBytesSent, ctx.Err()
 			}
 
-			// Read may return fewer than multiwire.ChunkSize bytes (always at EOF, sometimes
-			// mid-file); chunks are therefore "up to" 32 KB, never exactly sized.
-			// Per io.Reader rules, handle n > 0 BEFORE looking at readErr.
-			n, readErr := tee.Read(buf)
+			n, readErr := io.ReadFull(tee, buf)
 			if n > 0 {
 				// uint16(fileIdx) silently wraps past 65535 files (contract limit).
 				plainRecord := multiwire.EncodeChunk(uint16(fileIdx), offset, buf[:n])
@@ -91,7 +88,7 @@ func StreamFiles(ctx context.Context, files []string, dataKey []byte, emit func(
 			}
 
 			if readErr != nil {
-				if readErr == io.EOF {
+				if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
 					break
 				}
 				f.Close()
