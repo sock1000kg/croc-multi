@@ -53,11 +53,22 @@ func (s *sendCoordinator) sendControl(id uint16, c multiwire.Control) error {
 	return s.link.Send(multiwire.Frame{Type: multiwire.TypeDirect, To: id, Payload: b})
 }
 
+// childCode is the code for a croc 1-1 child: SendOptions.DirectCode,
+// unless a test relay is set (D20) or it fails; otherwise a random code.
+func (s *sendCoordinator) childCode() (string, error) {
+	if s.opts.DirectCode != nil && s.plan.relay == "" {
+		if code, err := s.opts.DirectCode(s.ctx); err == nil && code != "" {
+			return code, nil
+		}
+	}
+	return codephrase.Generate()
+}
+
 // moveDirect moves sl to croc 1-1: STOP its hub stream, start the croc child
 // first (D22: a croc receiver without a sender gives up after ~5 s), then
 // tell the receiver the secret. check runs keepDirect after checkAfter (D25).
 func (s *sendCoordinator) moveDirect(sl *slot, check bool) error {
-	secret, err := codephrase.Generate()
+	secret, err := s.childCode()
 	if err != nil {
 		return err
 	}

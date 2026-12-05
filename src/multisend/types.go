@@ -1,6 +1,9 @@
 package multisend
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // SendOptions is everything the CLI (`croc send --receivers N ...`) passes to
 // Send. Shape is frozen in docs/contracts.md §5.4.
@@ -16,6 +19,12 @@ type SendOptions struct {
 	Progress      func(PeerProgress) // gọi mỗi khi có thay đổi từ từng người nhận
 	RouteMode     string             // --route: RouteModeAuto ("" too), RouteModeHub or RouteModeDirect (V1d)
 	Debug         bool               // keep the croc 1-1 child's output (multidirect.Options.Debug)
+	// DirectCode makes the code for a croc 1-1 child. The CLI makes one that
+	// maps to croc's fastest public relay, like `croc send`: on a slow relay
+	// the receiver often misses croc's 500 ms budget for learning the
+	// sender's LAN address and stays on the relay. nil or an error: a random
+	// code (any public relay).
+	DirectCode func(context.Context) (string, error)
 
 	direct directPlan // set by Send (D21); sendSession tests set it directly
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,7 +116,7 @@ type directFixture struct {
 
 const directCode = "room-correct-words"
 
-func startDirectSession(t *testing.T, ctx context.Context, receivers int, mode string, size int, statsEvery time.Duration) *directFixture {
+func startDirectSession(t *testing.T, ctx context.Context, receivers int, mode string, size int, statsEvery time.Duration, with ...func(*SendOptions)) *directFixture {
 	t.Helper()
 	f := &directFixture{t: t, ctx: ctx, connect: directRoom(t, ctx, receivers, int64(size), statsEvery),
 		data: make([]byte, size), key: bytes.Repeat([]byte{5}, 32), events: make(chan PeerProgress, 4096), sent: make(chan error, 1)}
@@ -132,6 +133,9 @@ func startDirectSession(t *testing.T, ctx context.Context, receivers int, mode s
 	opts := SendOptions{Files: []string{source}, Receivers: receivers, RouteMode: mode,
 		Progress: func(p PeerProgress) { f.events <- p },
 		direct:   directPlan{ok: true, paths: []string{source}}}
+	for _, w := range with {
+		w(&opts)
+	}
 	go func() { f.sent <- sendSession(ctx, sender, directCode, session, opts) }()
 	return f
 }
@@ -404,5 +408,32 @@ func TestAutoMovesSlowReceiverAndBack(t *testing.T) {
 	defer child.mu.Unlock()
 	if len(child.secrets) != 1 {
 		t.Fatalf("moved %d times, want once", len(child.secrets))
+	}
+}
+
+// The croc 1-1 child gets its code from SendOptions.DirectCode (the CLI
+// makes one that maps to croc's fastest public relay, like croc send), and a
+// random code if DirectCode fails.
+func TestDirectCodeFromOptions(t *testing.T) {
+	for name, v := range map[string]struct {
+		code func(context.Context) (string, error)
+		want string // "": any non-empty code
+	}{
+		"fastest relay": {func(context.Context) (string, error) { return "tiger-lamp-orbit", nil }, "tiger-lamp-orbit"},
+		"probe failed":  {func(context.Context) (string, error) { return "", errors.New("no relay answered") }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			child := newFakeChild(t, 1000)
+			f := startDirectSession(t, ctx, 1, RouteModeDirect, 3*multiwire.ChunkSize, time.Second,
+				func(o *SendOptions) { o.DirectCode = v.code })
+			r := f.join(1)
+			c := r.expect(multiwire.ControlDirect)
+			if c.Secret == "" || v.want != "" && c.Secret != v.want {
+				t.Fatalf("direct secret %q, want %q", c.Secret, v.want)
+			}
+			child.waitSecret(t, c.Secret)
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,9 +11,12 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/schollz/croc/v11/internal/cli"
+	"github.com/schollz/croc/v11/src/codephrase"
 	"github.com/schollz/croc/v11/src/multidirect"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisend"
+	"github.com/schollz/croc/v11/src/publicrelay"
+	"github.com/schollz/croc/v11/src/tcp"
 	"github.com/schollz/croc/v11/src/termui"
 	"github.com/schollz/croc/v11/src/utils"
 	"github.com/schollz/progressbar/v3"
@@ -114,7 +118,7 @@ Or enable classic mode:      croc --classic
 
 	ui := newSendUI(receivers)
 	ui.startTicker()
-	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume, RouteMode: route, Debug: c.Bool("debug")})
+	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume, RouteMode: route, Debug: c.Bool("debug"), DirectCode: multiDirectCode})
 	uiErr := err
 	if c.Context.Err() != nil {
 		// Ctrl+C: Send may have returned the closed link's error first.
@@ -125,6 +129,18 @@ Or enable classic mode:      croc --classic
 		return errMultiSendInterrupted
 	}
 	return err
+}
+
+// multiDirectCode makes the code for a croc 1-1 child of multi-send the way
+// `croc send` makes its own: it maps to the fastest public relay (probed
+// once, then cached). The child, given no --relay, uses the relay its code
+// maps to, and so does the receiver's child.
+func multiDirectCode(ctx context.Context) (string, error) {
+	relayIndex, err := selectPublicRelay(ctx, tcp.MeasureServerLatencyContext)
+	if err != nil {
+		return "", err
+	}
+	return codephrase.GenerateForRelay(relayIndex, len(publicrelay.Relays()))
 }
 
 // ============================================================================
