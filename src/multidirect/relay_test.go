@@ -133,8 +133,8 @@ func randomBytes(t *testing.T, n int) []byte {
 }
 
 // transfer runs Send and, once it has started, Receive, and returns both
-// results and the last status the sender reported.
-func transfer(t *testing.T, exe string, send, recv Options) (sendErr, recvErr error, last Status) {
+// results and the last status the sender and the receiver reported.
+func transfer(t *testing.T, exe string, send, recv Options) (sendErr, recvErr error, last, lastRecv Status) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
@@ -152,7 +152,11 @@ func transfer(t *testing.T, exe string, send, recv Options) (sendErr, recvErr er
 	// sender exits 1 at once. Retry like multirecv does (3 times, 2 s apart).
 	time.Sleep(time.Second)
 	for attempt := 0; ; attempt++ {
-		recvErr = runWith(ctx, exe, recv, true, nil)
+		recvErr = runWith(ctx, exe, recv, true, func(s Status) {
+			mu.Lock()
+			lastRecv = s
+			mu.Unlock()
+		})
 		if recvErr == nil || ctx.Err() != nil || attempt == 3 {
 			break
 		}
@@ -164,7 +168,7 @@ func transfer(t *testing.T, exe string, send, recv Options) (sendErr, recvErr er
 	sendErr = <-sendDone
 	mu.Lock()
 	defer mu.Unlock()
-	return sendErr, recvErr, last
+	return sendErr, recvErr, last, lastRecv
 }
 
 // secret is a fresh croc code. Not a made-up string: croc takes the room from
@@ -192,7 +196,7 @@ func TestReceiveResumesPartial(t *testing.T) {
 	copy(partial, data[:len(data)/2])
 	writeFile(t, filepath.Join(out, "file.bin"), string(partial))
 	code := secret(t)
-	sendErr, recvErr, last := transfer(t, exe,
+	sendErr, recvErr, last, lastRecv := transfer(t, exe,
 		Options{Relay: relay, RelayPass: relayPass, Secret: code, Paths: []string{src}},
 		Options{Relay: relay, RelayPass: relayPass, Secret: code, OutDir: out})
 	if sendErr != nil || recvErr != nil {
@@ -203,6 +207,10 @@ func TestReceiveResumesPartial(t *testing.T) {
 	}
 	if last.Bytes > int64(len(data))*6/10 {
 		t.Fatalf("sent %d of %d bytes: the half already there was sent again", last.Bytes, len(data))
+	}
+	// The receiving child counts what it wrote (multirecv's bench bytes=).
+	if lastRecv.Bytes != last.Bytes {
+		t.Fatalf("receiver reported %d bytes written, sender %d sent", lastRecv.Bytes, last.Bytes)
 	}
 }
 
@@ -258,7 +266,7 @@ func TestConcurrentTransfers(t *testing.T) {
 		outs[i] = t.TempDir()
 		wg.Go(func() {
 			code := secret(t)
-			sendErr, recvErr, _ := transfer(t, exe,
+			sendErr, recvErr, _, _ := transfer(t, exe,
 				Options{Relay: relay, RelayPass: relayPass, Secret: code, Paths: []string{src}},
 				Options{Relay: relay, RelayPass: relayPass, Secret: code, OutDir: outs[i]})
 			errs[i] = errors.Join(sendErr, recvErr)

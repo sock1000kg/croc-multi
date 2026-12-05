@@ -1,6 +1,9 @@
 package multisend
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // SendOptions is everything the CLI (`croc send --receivers N ...`) passes to
 // Send. Shape is frozen in docs/contracts.md §5.4.
@@ -16,8 +19,16 @@ type SendOptions struct {
 	Progress      func(PeerProgress) // gọi mỗi khi có thay đổi từ từng người nhận
 	RouteMode     string             // --route: RouteModeAuto ("" too), RouteModeHub or RouteModeDirect (V1d)
 	Debug         bool               // keep the croc 1-1 child's output (multidirect.Options.Debug)
+	// DirectCode makes the code for a croc 1-1 child. The CLI makes one that
+	// maps to croc's fastest public relay, like `croc send`: on a slow relay
+	// the receiver often misses croc's 500 ms budget for learning the
+	// sender's LAN address and stays on the relay. nil or an error: a random
+	// code (any public relay).
+	DirectCode func(context.Context) (string, error)
 
 	direct directPlan // set by Send (D21); sendSession tests set it directly
+	// publicHost is the sender's IP as the relay saw it (D26); tests set it.
+	publicHost string
 }
 
 // PeerProgress is one event for the CLI's progress display, reported through
@@ -30,7 +41,8 @@ type SendOptions struct {
 //	ready      authenticated and ready; Name is its sanitized --name
 //	started    START sent for this connection, Route, Started and Total set;
 //	           sent again with the new Route when the receiver moves between
-//	           the hub and croc 1-1 (V1d, D23–D25)
+//	           the hub and croc 1-1 (V1d, D23–D26); Reason says why
+//	           (Reason* constants), "" when nothing moved it
 //	receiving  Bytes = plaintext bytes it has written so far (on 1-1: what
 //	           the croc child sent, multidirect.Status.Bytes, with Path)
 //	done       finished, every hash matched

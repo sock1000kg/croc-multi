@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"net"
 	"sync"
 	"time"
 
@@ -56,10 +57,17 @@ type Link struct {
 	events chan multiwire.Frame // all other frames
 	done   chan struct{}        // closed when readLoop exits
 	once   sync.Once            // makes Close idempotent
+
+	publicHost string // our address as the relay saw it (Dial only)
 }
 
 // MemberID is the ID the hub assigned us (SenderID for the sender).
 func (l *Link) MemberID() uint16 { return l.id }
+
+// PublicHost is our IP address as the relay saw it (the relay handshake
+// reports it), or "" for an in-memory link. Comparing it with a receiver's
+// address in MEMBER_JOINED shows when both are behind one router.
+func (l *Link) PublicHost() string { return l.publicHost }
 
 // Send encodes and writes one frame. The hub overwrites From, so only Type,
 // To and Payload matter.
@@ -261,7 +269,7 @@ func Dial(ctx context.Context, addr, pass, code string, role multiwire.Role, max
 	}
 	// The ordinary croc relay handshake (relay PAKE, password, room name).
 	// The "multi:" prefix makes the relay hand us to its hub.
-	c, _, _, _, e := tcp.ConnectToTCPServerControlContext(ctx, addr, pass, "multi:"+parts.RoomName)
+	c, _, ipaddr, _, e := tcp.ConnectToTCPServerControlContext(ctx, addr, pass, "multi:"+parts.RoomName)
 	if e != nil {
 		return nil, e
 	}
@@ -274,6 +282,9 @@ func Dial(ctx context.Context, addr, pass, code string, role multiwire.Role, max
 			return nil, errors.New("relay này không hỗ trợ multi-send; dùng croc relay của bạn")
 		}
 		return nil, e
+	}
+	if host, _, err := net.SplitHostPort(ipaddr); err == nil {
+		l.publicHost = host
 	}
 	return l, nil
 }

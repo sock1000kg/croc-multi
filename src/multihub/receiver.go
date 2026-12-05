@@ -57,7 +57,7 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 	hubRoom := hub.rooms[roomName]
 
 	switch {
-	case hubRoom == nil:
+	case hubRoom == nil || !hubRoom.open: // no sender, or its room is still being set up
 		hub.mu.Unlock()
 		log.Debugf("multi room %s: join refused from %s: no-sender", shortRoom(roomName), c.RemoteAddr())
 		_ = c.Send(errorFrame(multiwire.ErrNoSender, "no sender in this room yet"))
@@ -116,7 +116,15 @@ func (hub *Hub) serveReceiver(roomName string, c Conn) error {
 		}
 	}()
 
-	// Tell the sender. Payload: memberID u16 | addrLen u8 | addr
+	// Tell the sender, but not before its own JOIN_ACK: a sender whose first
+	// frame is not JOIN_ACK quits. If the sender fails first, its cleanup
+	// closes this member.
+	select {
+	case <-hubRoom.ready:
+	case <-m.gone:
+		return errors.New("sender-gone")
+	}
+	// Payload: memberID u16 | addrLen u8 | addr
 	addr := c.RemoteAddr()
 	if len(addr) > 255 {
 		addr = addr[:255] // length must fit in one byte

@@ -43,8 +43,8 @@ func TestCommand(t *testing.T) {
 			o:       Options{Secret: "s3cret-code", OutDir: "out"},
 			receive: true,
 			args:    []string{"--yes", "--no-update-check", "--ignore-stdin", "--quiet", "--overwrite", "--out", "out"},
-			env:     []string{"CROC_SECRET=s3cret-code", "CROC_CONFIG_DIR=" + tmp},
-			noEnv:   []string{"CROC_MULTI_STATUS_FILE", "CROC_PASS", "CROC_RELAY"},
+			env:     []string{"CROC_SECRET=s3cret-code", "CROC_CONFIG_DIR=" + tmp, status},
+			noEnv:   []string{"CROC_PASS", "CROC_RELAY"},
 		},
 		{
 			name:    "receiver, debug",

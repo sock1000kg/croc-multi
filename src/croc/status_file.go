@@ -1,7 +1,8 @@
 // Status file for multi-send's 1-1 route (docs/plan-v2.md D25): when
-// Options.StatusFile is set, Send writes {"path","bytes"} there every second,
-// so the multi-send sender that started this croc as a child process can see
-// which path the transfer took and how fast it goes, without parsing output.
+// Options.StatusFile is set, Send and Receive write {"path","bytes"} there
+// every second, so the multi-send process that started this croc as a child
+// can see which path the transfer took and how much it moved, without
+// parsing output.
 package croc
 
 import (
@@ -12,7 +13,7 @@ import (
 	log "github.com/schollz/croc/v11/src/logger"
 )
 
-// statusFileInterval is how often Send rewrites Options.StatusFile.
+// statusFileInterval is how often Send and Receive rewrite Options.StatusFile.
 const statusFileInterval = time.Second
 
 // Path values written to the status file.
@@ -26,7 +27,7 @@ const (
 // Status is the content of Options.StatusFile.
 type Status struct {
 	Path  string `json:"path"`  // one of the StatusPath values, or "" while not chosen yet
-	Bytes int64  `json:"bytes"` // file data sent so far
+	Bytes int64  `json:"bytes"` // file data sent (or, receiving, written) so far
 }
 
 // dataPathName names the data path this client uses now, or "" if none is

@@ -90,6 +90,7 @@ const authTimeout = 10 * time.Second
 type peerEvent struct {
 	id      uint16
 	name    string
+	host    string // public IP from MEMBER_JOINED; set on the first event only
 	control multiwire.Control
 	err     error
 }
@@ -133,7 +134,7 @@ func (s *sendCoordinator) authenticate(id uint16, host string) {
 		return s.approver == nil || s.approver.approve(info)
 	})
 	select {
-	case s.peers <- peerEvent{id: id, name: name, control: msg, err: err}:
+	case s.peers <- peerEvent{id: id, name: name, host: host, control: msg, err: err}:
 	case <-s.ctx.Done():
 	}
 }
@@ -242,7 +243,11 @@ func (s *sendCoordinator) startPeer(e peerEvent) error {
 	// A slot already on 1-1 comes back to a fresh croc child with a new
 	// secret (D22); --route direct moves everyone right away (D23).
 	if s.plan.ok && (sl.route == RouteDirect || s.mode == RouteModeDirect) {
-		return s.moveDirect(sl, false)
+		return s.moveDirect(sl, moveFixed)
+	}
+	// D26: behind the sender's router, croc 1-1 should find the LAN.
+	if s.plan.ok && s.mode == RouteModeAuto && !sl.lanTried && sameNetwork(s.opts.publicHost, e.host) {
+		return s.moveDirect(sl, moveLAN)
 	}
 	sl.route = RouteHub
 	if err := s.link.Send(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(e.id, k)}); err != nil {

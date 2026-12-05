@@ -1,6 +1,7 @@
 package multirecv
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,6 +97,14 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	if name == "" {
 		name, _ = os.Hostname()
 	}
+	// Like croc 1-1 (it changes into --out first), a missing output folder
+	// fails before joining, so the sender never sees a receiver that cannot
+	// write.
+	if info, err := os.Stat(cmp.Or(opts.OutDir, ".")); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("%s is not a folder", opts.OutDir)
+	}
 	var link *multisession.Link
 	var err error
 	for attempt := range noSenderAttempts {
@@ -169,13 +178,31 @@ func resumeHint(err error) string {
 // benchLine is the machine-readable result line (phan-cong.md, "Định dạng
 // chung"), e.g.
 //
-//	bench: role=recv name=an-pc bytes=1485169722 resumed=0 seconds=61.90 mbps=191.9 result=done
+//	bench: role=recv name=an-pc route=1-1 path=lan bytes=1485169722 resumed=0 seconds=61.90 mbps=191.9 result=done
 //
-// bytes is what this run wrote (the clock and mbps cover this run only);
-// resumed is what an earlier run had already written.
+// route is where the run ended (hub or 1-1); path is croc's path on 1-1
+// (lan, direct, derp, relay), "-" on the hub or while unknown. bytes is what
+// this run wrote (the clock and mbps cover this run only); resumed is what an
+// earlier run had already written.
 func benchLine(name string, s Stats, result string) string {
-	return fmt.Sprintf("bench: role=recv name=%s bytes=%d resumed=%d seconds=%.2f mbps=%.1f result=%s",
-		benchName(name), s.Bytes, s.Resumed, s.Elapsed.Seconds(), mbps(s), result)
+	route, path := cmp.Or(s.Route, "hub"), cmp.Or(s.Path, "-")
+	return fmt.Sprintf("bench: role=recv name=%s route=%s path=%s bytes=%d resumed=%d seconds=%.2f mbps=%.1f result=%s",
+		benchName(name), route, path, s.Bytes, s.Resumed, s.Elapsed.Seconds(), mbps(s), result)
+}
+
+// PathLabel names a croc 1-1 path for people: lan, direct, derp or relay.
+func PathLabel(path string) string {
+	switch path {
+	case "lan":
+		return "LAN"
+	case "direct":
+		return "kết nối thẳng"
+	case "derp":
+		return "DERP (relay của Tailscale)"
+	case "relay":
+		return "relay công cộng của croc"
+	}
+	return path
 }
 
 // mbps is file bytes × 8 / seconds / 1e6, the unit iperf3 and

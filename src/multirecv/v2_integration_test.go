@@ -1,4 +1,4 @@
-// V2 integration test (phan-cong-v2.md §4, tests 1, 2, 6, 7): the real
+// V2 integration tests (phan-cong-v2.md §4, tests 1, 2, 5, 6, 7): the real
 // multisend.Send and multirecv.Receive through a croc relay in this process.
 package multirecv_test
 
@@ -22,7 +22,9 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisend"
+	"github.com/schollz/croc/v11/src/multisession"
 	"github.com/schollz/croc/v11/src/multispool"
+	"github.com/schollz/croc/v11/src/multiwire"
 	"github.com/schollz/croc/v11/src/tcp"
 )
 
@@ -295,5 +297,134 @@ func TestV2FullInMemory(t *testing.T) {
 			t.Fatalf("spool not empty: %v", entries)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// drain returns the status lines the receiver printed and nobody read yet.
+func (r *v2Receiver) drain() []string {
+	var lines []string
+	for {
+		select {
+		case l := <-r.lines:
+			lines = append(lines, l)
+		default:
+			return lines
+		}
+	}
+}
+
+// A receiver started before the sender waits for it, and test 5: the sender
+// is killed half way and started again with the same file and code; the
+// receiver runs the same command again and resumes.
+func TestV2SenderRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("relay test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	relay := startMultiRelay(t, t.TempDir())
+	// 32 MiB, and the sender is killed at the first chunk: far more is left
+	// than loopback socket buffers can hold, so the receiver cannot finish
+	// from data already on its way.
+	data := make([]byte, 32<<20)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(src, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, err := codephrase.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() (context.CancelFunc, chan error) {
+		sctx, scancel := context.WithCancel(ctx)
+		sent := make(chan error, 1)
+		go func() {
+			sent <- multisend.Send(sctx, multisend.SendOptions{Files: []string{src}, Receivers: 1,
+				Relay: relay, RelayPass: v2RelayPass, Code: code, Progress: func(multisend.PeerProgress) {}})
+		}()
+		return scancel, sent
+	}
+
+	// The receiver starts first; the sender comes a little later.
+	out := t.TempDir()
+	var killSender context.CancelFunc
+	var firstSent chan error
+	var killed sync.Once
+	r := runReceiver(ctx, relay, code, "r", out, func(written int64) {
+		if written > 0 {
+			// Kill the sender, and hold the receiver until it has gone.
+			killed.Do(func() {
+				killSender()
+				<-firstSent
+			})
+		}
+	})
+	time.Sleep(200 * time.Millisecond)
+	killSender, firstSent = send()
+	select {
+	case err = <-r.result:
+	case <-ctx.Done():
+		t.Fatal("receiver did not end after the sender was killed")
+	}
+	lines := r.drain()
+	joined := strings.Join(lines, "\n")
+	if err == nil || !strings.Contains(joined, "Đang chờ người gửi") || !strings.Contains(joined, "Người gửi đã rời") {
+		t.Fatalf("want a wait for the sender, then sender-gone; got %v, lines %q", err, lines)
+	}
+	var kept int64 = -1
+	for _, l := range lines {
+		if strings.HasPrefix(l, "bench:") {
+			kept = benchField(l, "bytes")
+		}
+	}
+	if kept <= 0 || kept >= int64(len(data)) {
+		t.Fatalf("receiver should have part of the file: %q", lines)
+	}
+
+	// The sender starts again with the same file and code, then the receiver.
+	_, sent := send()
+	again := runReceiver(ctx, relay, code, "r", out, nil)
+	select {
+	case err := <-again.result:
+		if err != nil {
+			t.Fatalf("receiver again: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("receiver again did not finish")
+	}
+	if err := <-sent; err != nil {
+		t.Fatalf("second sender: %v", err)
+	}
+	line := again.bench()
+	if resumed := benchField(line, "resumed"); resumed < kept-int64(2*32*1024) || resumed > kept {
+		t.Fatalf("resumed should be about the %d bytes kept: %q", kept, line)
+	}
+	got, err := os.ReadFile(filepath.Join(out, "big.bin"))
+	if err != nil || sha256.Sum256(got) != sha256.Sum256(data) {
+		t.Fatalf("file differs: %v", err)
+	}
+}
+
+// The sender learns its own public address from the relay handshake (D26
+// compares it with each receiver's): here, the loopback address it used.
+func TestDialPublicHost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("relay test")
+	}
+	relay := startMultiRelay(t, t.TempDir())
+	code, err := codephrase.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := multisession.Dial(t.Context(), relay, v2RelayPass, code, multiwire.RoleSender, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if got := l.PublicHost(); got != "127.0.0.1" {
+		t.Fatalf("PublicHost() = %q, want 127.0.0.1", got)
 	}
 }

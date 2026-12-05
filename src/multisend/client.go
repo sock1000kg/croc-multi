@@ -76,6 +76,7 @@ func Send(ctx context.Context, opts SendOptions) error {
 	}
 	defer link.Close()
 
+	opts.publicHost = link.PublicHost()
 	return sendSession(ctx, link, code, session, opts)
 }
 
@@ -98,6 +99,14 @@ type slot struct {
 	directMeter   rateMeter
 	bytesAtMove   int64
 	path          string
+	// D26: moved because it shares the sender's public IP. Such a move is
+	// not counted in direct and does not freeze x: LAN traffic does not use
+	// the sender's upload. lanCheckAt is when to check that it took the LAN.
+	sameNet    bool
+	lanTried   bool   // a same-network move was tried already (at most once)
+	lanBack    bool   // came back from the LAN for speed: its hub rate is D26's reference
+	backReason string // why moveBack sent it to the hub, reported on its next "started"
+	lanCheckAt time.Time
 }
 
 // stopChild cancels the slot's croc child, if any (D22).
@@ -135,7 +144,9 @@ type sendCoordinator struct {
 	checking   *slot
 	checkAt    time.Time
 	nextDecide time.Time
-	children   chan childEvent
+	// D26: no LAN child goes back for speed before this (one at a time).
+	nextLANReturn time.Time
+	children      chan childEvent
 }
 
 func (s *sendCoordinator) report(p PeerProgress) {

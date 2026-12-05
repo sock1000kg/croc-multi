@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -132,7 +134,7 @@ func sidecars(dir string) []string {
 func TestDirectSucceeds(t *testing.T) {
 	var c *directCase
 	var gotSecret atomic.Value
-	c = runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c = runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
 		gotSecret.Store(secret)
 		return c.writeAll(out)
 	})
@@ -159,7 +161,7 @@ func TestDirectSucceeds(t *testing.T) {
 
 func TestDirectFailsThenHub(t *testing.T) {
 	var calls atomic.Int32
-	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
 		calls.Add(1)
 		return errors.New("exit status 1")
 	})
@@ -185,7 +187,7 @@ func TestDirectFailsThenHub(t *testing.T) {
 
 func TestDirectHubCommand(t *testing.T) {
 	childCancelled := make(chan struct{})
-	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
 		<-ctx.Done() // a croc child still transferring
 		close(childCancelled)
 		return ctx.Err()
@@ -217,7 +219,7 @@ func TestDirectHubCommand(t *testing.T) {
 
 func TestDirectSenderGone(t *testing.T) {
 	childCancelled := make(chan struct{})
-	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, context.Background(), func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
 		<-ctx.Done()
 		close(childCancelled)
 		return ctx.Err()
@@ -264,7 +266,7 @@ func TestDirectUnavailable(t *testing.T) {
 func TestDirectCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	childCancelled := make(chan struct{})
-	c := runDirectCase(t, ctx, func(ctx context.Context, secret, out string) error {
+	c := runDirectCase(t, ctx, func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
 		<-ctx.Done()
 		close(childCancelled)
 		return ctx.Err()
@@ -279,6 +281,102 @@ func TestDirectCancelled(t *testing.T) {
 	<-childCancelled
 	if !c.stats.kept {
 		t.Fatal("partials not kept")
+	}
+}
+
+// A run killed while on croc 1-1 reports what its children wrote (from the
+// children's status files), summed over a failed attempt and its retry: the
+// next run's resumed= must add up with this run's bytes=.
+func TestDirectCancelledReportsChildBytes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var attempts atomic.Int32
+	running := make(chan struct{})
+	c := runDirectCase(t, ctx, func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
+		if attempts.Add(1) == 1 {
+			onStatus("relay", 1000)
+			onStatus("relay", 3000)
+			return errors.New("croc 1-1 receiver: exit status 1")
+		}
+		onStatus("lan", 2000)
+		close(running)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	c.stream.expect(t, multiwire.ControlReady)
+	c.stream.ctrl <- multiwire.Control{Type: multiwire.ControlDirect, Secret: "s"}
+	<-running
+	cancel() // Ctrl+C
+	if err := c.wait(t); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	if c.stats.Bytes != 5000 || c.stats.Resumed != 0 {
+		t.Fatalf("stats %+v, want bytes 5000", c.stats)
+	}
+}
+
+// The child's path is shown once known (and again if it changes), and a run
+// that finished on croc 1-1 reports route 1-1 and that path for its bench line.
+func TestDirectReportsPath(t *testing.T) {
+	f := newResumeFixture(t)
+	f.session.DoneToken = []byte("token")
+	dir := t.TempDir()
+	stream := newChanStream()
+	var lines []string
+	var mu sync.Mutex
+	cfg := receiveConfig{retryDelay: time.Millisecond, status: func(s string) {
+		mu.Lock()
+		lines = append(lines, s)
+		mu.Unlock()
+	}}
+	pathShown := make(chan struct{})
+	cfg.direct = func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
+		onStatus("", 0) // croc still negotiating: nothing to show
+		onStatus("lan", 100)
+		onStatus("lan", 200) // same path: shown once
+		for {
+			mu.Lock()
+			n := len(lines)
+			mu.Unlock()
+			if n >= 2 { // "Chuyển sang …" and the path line
+				close(pathShown)
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		for i, file := range f.session.Files {
+			p := filepath.Join(out, filepath.FromSlash(file.Path))
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(p, f.data[i], 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	result := make(chan Stats, 1)
+	go func() {
+		st, err := receiveStream(t.Context(), stream, dir, f.session, nil, cfg)
+		if err != nil {
+			t.Error(err)
+		}
+		result <- st
+	}()
+	stream.expect(t, multiwire.ControlReady)
+	stream.ctrl <- multiwire.Control{Type: multiwire.ControlDirect, Secret: "s"}
+	stream.expect(t, multiwire.ControlDone)
+	st := <-result
+	<-pathShown
+	if st.Route != "1-1" || st.Path != "lan" {
+		t.Fatalf("stats route %q path %q, want 1-1 lan", st.Route, st.Path)
+	}
+	if line := benchLine("an", st, "done"); !strings.Contains(line, " route=1-1 path=lan ") {
+		t.Fatalf("bench line %q", line)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(lines, "|") != "Chuyển sang nhận qua croc 1-1|croc 1-1 đi qua LAN" {
+		t.Fatalf("status lines %q", lines)
 	}
 }
 

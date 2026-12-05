@@ -1,7 +1,7 @@
 # Phân công v2: đệm đĩa, nối lại, bỏ phòng chờ, chuyển sang croc 1-1
 
 Bốn người: **D, N, T, L**, giữ vùng thư mục như [`phan-cong.md`](phan-cong.md). Đọc cùng
-[`plan-v2.md`](plan-v2.md) (thiết kế, các quyết định D1–D25) và [`danh-doi.md`](danh-doi.md) (công thức,
+[`plan-v2.md`](plan-v2.md) (thiết kế, các quyết định D1–D26) và [`danh-doi.md`](danh-doi.md) (công thức,
 lý do).
 File này chia việc và chốt **cách cài đặt** để 4 người làm song song mà khi ghép không vỡ và code
 vẫn sạch. Chỗ nào file này và `plan-v2.md` khác nhau thì **file này đúng** (nó chi tiết hơn); sửa
@@ -452,7 +452,14 @@ func command(ctx context.Context, exe, tempDir string, o Options, receive bool) 
     byte, lấy từ `Status.Bytes` (D17);
   - gắn `pause/resume` của approver: `pause` xóa dòng tiến độ và dừng ticker; `resume` vẽ lại.
 - Tóm tắt cuối: `k/N xong`, liệt kê người chưa xong khi Ctrl+C.
-- Dòng `bench:`: `role=send-peer` thêm `route=hub|1-1`; `seconds` tính từ START của người đó (D13).
+- Dòng `bench:`: `role=send-peer` thêm `route=hub|1-1` và `path=lan|direct|derp|relay|-` (đường
+  croc 1-1 đã đi; `-` khi ở hub hoặc chưa biết); `seconds` tính từ START của người đó (D13).
+  `role=recv` cũng có `route=` và `path=` (nơi lần chạy kết thúc).
+- Mỗi lần đổi đường, dòng sự kiện của người gửi ghi lý do (`PeerProgress.Reason` ở `started`):
+  `cùng mạng với người gửi` (D26), `1-1 dự kiến nhanh hơn hub` (D23), `--route direct`,
+  `1-1 chậm hơn hub` (D25/D26), `1-1 không đi được LAN` (D26), `croc 1-1 lỗi` (D22). Người vào thẳng
+  1-1 (D26, `--route direct`) có dòng `[2] an nhận qua croc 1-1 (…)`. Người nhận in
+  `croc 1-1 đi qua LAN` (hoặc kết nối thẳng, DERP, relay công cộng) khi croc con biết đường.
 - `src/cli/multi.go` (phần gửi, N): bỏ `--timeout`, thêm `--route` (mặc định `auto`, kiểm tra giá
   trị ngay khi đọc cờ).
 - Hợp đồng `multisend` → UI (V1h): `type Route string` với `RouteHub = "hub"`, `RouteDirect = "1-1"`
@@ -462,7 +469,7 @@ func command(ctx context.Context, exe, tempDir string, o Options, receive bool) 
 - Dòng tiến độ: `[2] binh hub 64% 23.6 MB/s | [3] an 1-1/lan 61% 23.1 MB/s | đã tải lên`. Bỏ
   "tải lên X MB/s": từ khi hub có đệm đĩa, tốc độ tải lên không còn bằng tốc độ người nhận nhanh
   nhất; chỉ báo khi đã tải lên xong. Dòng `bench:`:
-  `bench: role=send-peer id=3 name=an-pc route=hub bytes=… seconds=… mbps=… result=done`
+  `bench: role=send-peer id=3 name=an-pc route=hub path=- bytes=… seconds=… mbps=… result=done`
   (`route` = đường lúc kết thúc).
 - Kiểm chứng (T): `src/cli/multi_ui_test.go` viết lại bằng chuỗi `PeerProgress` giả (không cần
   mạng): người vào giữa lúc tải lên có đồng hồ riêng; cột `hub`/`1-1`; `pause` thì không vẽ, `resume`

@@ -268,8 +268,10 @@ type Client struct {
 	externalIPReady            chan struct{}
 	externalIPReadyOnce        sync.Once
 	transferStarted            atomic.Bool
-	// statusBytes counts file data sent, for Options.StatusFile. Unlike
-	// TotalSent it never resets per file and can be read from any goroutine.
+	// statusBytes counts file data sent, or written by a receiver, for
+	// Options.StatusFile. Unlike TotalSent it never resets per file and can
+	// be read from any goroutine. A receiver does not count small files that
+	// arrive packed in a bundle.
 	statusBytes atomic.Int64
 	// localRelayPort is the control port of the ephemeral local relay started by
 	// setupLocalRelay(). It is captured before any goroutines that might
@@ -2049,6 +2051,9 @@ func (c *Client) Receive() (err error) {
 	defer c.stop.Cancel()
 	defer c.closeTailcatBundle()
 	defer c.clearReceiveStatus()
+	if c.Options.StatusFile != "" {
+		defer c.startStatusFile()()
+	}
 	if _, err = c.receiveFilesystem(); err != nil {
 		return err
 	}
@@ -3799,6 +3804,7 @@ func (c *Client) receiveData(i int, dataConn *comm.Comm, attempt *transferAttemp
 			return
 		}
 		c.TotalSent += int64(len(data[8:]))
+		c.statusBytes.Add(int64(len(data[8:])))
 		c.TotalChunksTransferred++
 		finished := c.TotalChunksTransferred == c.CurrentFileChunkCount ||
 			c.TotalSent == c.FilesToTransfer[c.FilesToTransferCurrentNum].Size
