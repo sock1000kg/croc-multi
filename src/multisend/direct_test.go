@@ -59,6 +59,20 @@ func (f *fakeChild) send(ctx context.Context, o multidirect.Options, onStatus fu
 	}
 }
 
+// waitSecret waits until the child has been started with secret ("": any):
+// the sender starts it in a goroutine, so "direct" can reach the receiver
+// first.
+func (f *fakeChild) waitSecret(t *testing.T, secret string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for got := f.lastSecret(); got == "" || secret != "" && got != secret; got = f.lastSecret() {
+		if time.Now().After(deadline) {
+			t.Fatalf("secret %q, child got %q", secret, f.lastSecret())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func (f *fakeChild) lastSecret() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -266,9 +280,10 @@ func TestRouteDirectMovesEveryone(t *testing.T) {
 			t.Fatalf("route %q, want 1-1", started.Route)
 		}
 		c := r.expect(multiwire.ControlDirect)
-		if c.Secret == "" || c.Secret != child.lastSecret() {
-			t.Fatalf("secret %q, child got %q", c.Secret, child.lastSecret())
+		if c.Secret == "" {
+			t.Fatal("direct without a secret")
 		}
+		child.waitSecret(t, c.Secret)
 		if p := f.wait("receiving", r.link.MemberID()); p.Path != "lan" || p.Bytes <= 0 {
 			t.Fatalf("1-1 progress %+v", p)
 		}
@@ -367,9 +382,7 @@ func TestAutoMovesSlowReceiverAndBack(t *testing.T) {
 		t.Fatalf("second route %q, want 1-1", p.Route)
 	}
 	<-moved
-	if child.lastSecret() == "" {
-		t.Fatal("no croc child started")
-	}
+	child.waitSecret(t, "")
 	r.expect(multiwire.ControlHub)
 	<-child.stopped
 	r.send(multiwire.Control{Type: multiwire.ControlReady, ReceiverID: fmt.Sprintf("%032x", 1)})
