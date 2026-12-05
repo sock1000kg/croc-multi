@@ -161,7 +161,117 @@ Kết quả 05/12 (Windows, relay cục bộ, 300 MiB, `develop-v2` `cc9169a3` +
 
 `TestV2FullInMemory` (`src/multirecv/v2_integration_test.go`) chạy bài 1, 2, 6, 7 bằng `multisend.Send` và `multirecv.Receive` thật qua relay croc chạy trong cùng tiến trình (8 MiB, dưới 1 giây). `TestV2SenderRestart` cùng file chạy bài 5 và một người nhận chạy trước người gửi (chờ rồi vào; khoảng 5 giây vì người nhận thử lại mỗi 5 giây).
 
-## 8. Dọn dẹp (D)
+## 8. Bench V3: croc 1-1 lần lượt so với multi-send, theo từng chỗ nghẽn (D dẫn)
+
+Mỗi trường hợp ở `danh-doi.md` §3–5 được tạo bằng `tc` trên VM relay, nên không cần chờ mạng thật
+rơi vào đúng trường hợp. Mỗi trường hợp chạy hai cách: croc 1-1 cho từng người lần lượt (`seq`, thứ
+tự người nhận xoay vòng mỗi lượt) và multi-send (`multi`).
+
+| Trường hợp | Giới hạn mặc định (Mbit/s) | File | croc 1-1 | multi-send |
+|---|---|---|---|---|
+| `real` | không | 300 MiB | như người dùng chạy: relay công cộng của croc, `auto` | `--route auto` |
+| `A` (x nhỏ) | người gửi → relay `X_MBIT=30` | 143 MiB | ép qua relay Azure (`--no-local --transport relay`) | `--route hub` |
+| `B` (y nhỏ) | relay → mọi người nhận cộng lại `Y_MBIT=40` | 190 MiB | như trên | như trên |
+| `C` (z nhỏ) | relay → mỗi người nhận `Z_MBIT=20` | 95 MiB | như trên | như trên |
+| `D` (một người chậm) | relay → người nhận số 1 `ZSLOW_MBIT=8`, người khác không giới hạn | 38 MiB | như trên | như trên |
+
+File của A–D có kích thước để một lần truyền mất khoảng 40 s ở giới hạn của nó (`TRANSFER_S`): đủ
+dài để thời gian croc bắt tay và thời gian người nhận multi-send vào phòng chỉ là phần nhỏ. Chỉ cần
+một kích thước cho mỗi trường hợp: kết quả so sánh tỉ lệ thuận với kích thước file. `real` giữ
+300 MiB vì croc chỉ thử đi thẳng với file từ 128 MiB.
+
+**Điều kiện trước khi bắt đầu:** relay `4.194.10.64` đang chạy bản có sửa lỗi hub `e22cb311`
+(nhánh `v2/D-v2-fixes`; bench cho người nhận vào phòng trước người gửi, đúng chỗ lỗi đó); mọi người
+build `croc` từ cùng một commit có `scripts/bench/` và đứng ở thư mục gốc của repo; mỗi người nhận ở
+một mạng khác nhau (relay phân biệt người nhận theo IP công cộng; cùng một lớp xem bước 7).
+
+### Bước 1. Mọi người: tắt VPN và đo đường tới relay
+
+VPN (ProtonVPN) làm mỗi kết nối tới Azure chỉ còn 20–25 Mbit/s ở lượt đo đầu; tắt VPN thì một kết nối
+đạt khoảng 230 Mbit/s. VM có sẵn `iperf3` ở cổng 5201 (cài: `sudo apt install iperf3`; Windows: bản
+`iperf3.exe` chạy trong Git Bash).
+
+```bash
+iperf3 -c 4.194.10.64 -p 5201 -t 5 -R   # người nhận: tốc độ tải xuống
+iperf3 -c 4.194.10.64 -p 5201 -t 5      # người gửi: tốc độ tải lên
+```
+
+Gửi số `receiver` vào nhóm. Mỗi người nhận phải tải xuống nhanh hơn khoảng 1.5 × giới hạn lớn nhất
+(mặc định 40, nên cần từ 60 Mbit/s); nếu không, giới hạn không phải chỗ nghẽn. Người chậm hơn thì D
+hạ các giới hạn ở bước 2 (ví dụ một người chỉ có 45: `X_MBIT=20 Y_MBIT=25 Z_MBIT=12 ZSLOW_MBIT=5`).
+
+### Bước 2. D: chọn tên lượt đo và chia slot
+
+D chọn `BENCH_ID` (ít nhất 6 chữ thường, ví dụ `benchmot`) và gửi vào nhóm dòng này, cùng slot của
+từng người (1, 2, 3; **người số 1 là người bị giới hạn chậm ở trường hợp D**):
+
+```bash
+export RELAY=4.194.10.64:9009 BENCH_ID=benchmot N=3 RUNS=3 CASES="real A B C D"
+```
+
+Năm biến này phải giống nhau ở mọi người. Các giới hạn (`X_MBIT`…) chỉ người gửi cần.
+
+### Bước 3. Mỗi người nhận: chạy script nhận
+
+```bash
+<dòng export của D>
+export CROC_PASS='<mật khẩu relay>'
+scripts/bench/v3-recv.sh 1     # số slot của mình: 1, 2 hoặc 3, không có dấu < >
+```
+
+Script in `checking in (waits for the sender)...` rồi chờ; chạy trước hay sau người gửi đều được.
+Mỗi lượt xong in một dòng `round k (...): done`. File nhận được xóa sau mỗi lượt; log ở
+`~/croc-v3-<BENCH_ID>/`.
+
+### Bước 4. D: chạy script gửi
+
+D cần SSH vào VM để đặt giới hạn (khóa `~/.ssh/azure_rsa` như lúc deploy, và IP của D nằm trong
+`ssh_allowed_cidr`). Kiểm tra trước:
+
+```bash
+ssh -i ~/.ssh/azure_rsa croc@4.194.10.64 sudo tc qdisc show
+```
+
+Rồi:
+
+```bash
+<dòng export của bước 2>
+export CROC_PASS='<mật khẩu relay>'
+scripts/bench/v3-send.sh
+```
+
+Đầu tiên là lượt điểm danh: một multi-send nhỏ (1 MiB) mà mọi người nhận vào; script in IP công cộng
+của từng người (`r1: …`, `r2: …`) và dùng chúng cho giới hạn từng người. Nếu hai người cùng IP, script
+cảnh báo: C và D sẽ không đúng.
+
+### Bước 5. Trong lúc chạy
+
+Người gửi in từng lượt: `== round k: run r, case C, seq, 95 MiB`, rồi thời gian xong của từng
+người nhận (tính từ đầu lượt). Script tự đặt giới hạn trên VM khi đổi trường hợp và gỡ khi xong,
+kể cả khi Ctrl+C. Với mặc định và 3 người nhận, mỗi lượt (5 trường hợp × 2 cách) mất khoảng 15 phút,
+`RUNS=3` khoảng 45 phút. Không dùng mạng cho việc khác trong lúc đo.
+
+### Bước 6. Kết quả
+
+Cuối cùng người gửi in bảng: thời gian cả nhóm (người cuối xong) và thời gian chờ trung bình, lấy
+trung vị qua các lượt, và tỉ lệ multi / seq. Chi tiết ở `bench-v3-<BENCH_ID>/results.csv`: mọi thời
+gian tính từ đầu lượt (với `seq`, người thứ k gồm cả thời gian chờ k − 1 người trước); `route`/`path`
+là đường multi-send đã đi (hub hay 1-1, và LAN, kết nối thẳng, DERP, relay); `ready` là lúc người
+nhận multi-send vào phòng (người nhận chờ người gửi thử lại mỗi 5 s, nên có thể trễ tới 5 s; croc 1-1
+thử lại mỗi giây). Log từng lượt nằm cạnh, đã che mật khẩu. Chép bảng và file CSV vào `docs/bench.md`.
+
+### Bước 7. Khi có sự cố
+
+| Sự cố | Cách xử lý |
+|---|---|
+| Máy một người nhận tắt giữa chừng | Chạy lại `v3-recv.sh <slot>` với `FROM_ROUND=<số lượt người gửi đang chạy>` (dòng `== round k` cuối cùng của người gửi) |
+| Người gửi dừng giữa chừng | Mọi người chạy lại script của mình với cùng `BENCH_ID` và `FROM_ROUND=<lượt chưa xong>`; người gửi dùng lại IP của lượt điểm danh, các lượt từ đó được đo lại |
+| Script người gửi bị kill hẳn, giới hạn còn trên VM | `ssh -i ~/.ssh/azure_rsa croc@4.194.10.64 sudo bash -s -- off < scripts/bench/shape.sh` |
+| Lượt điểm danh không xong | Kiểm tra mỗi người một slot khác nhau và cùng `BENCH_ID`, `N` |
+| Không SSH được vào VM | Chạy không giới hạn: `NO_SHAPE=1` (chỉ `real` còn ý nghĩa) |
+| Cả nhóm ở cùng một lớp | C và D không làm được (cùng IP). Chạy `CASES="real" NO_SHAPE=1`: đây là trường hợp LAN mà D26 nhắm tới |
+
+## 9. Dọn dẹp (D)
 
 1. Chép kết quả và ảnh biểu đồ vào `docs/multi-e2e-test.md` **trước**.
 2. Rồi mới `cd deploy/terraform && terraform destroy` để tiết kiệm tín dụng.

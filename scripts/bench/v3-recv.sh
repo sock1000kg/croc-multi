@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# One receiver of the V3 bench (docs/test-steps.md §8). Walks the same rounds
+# as v3-send.sh and receives each: its own croc 1-1 turn, or the multi-send
+# room. Copy the settings v3-send.sh prints, then:
+#
+#   CROC_PASS=... scripts/bench/v3-recv.sh SLOT        # SLOT = 1..N
+#
+# A round is retried until the sender is there (or ROUND_TIMEOUT seconds),
+# so receivers can start in any order. Files are deleted after each round.
+set -uo pipefail
+slot=${1:?usage: v3-recv.sh SLOT (1..N)}
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=v3-common.sh
+. "$here/v3-common.sh"
+: "${RELAY:?set RELAY}" "${CROC_PASS:?set CROC_PASS}" "${ROUND_TIMEOUT:=1800}"
+if ! ((slot >= 1 && slot <= N)); then
+	echo "SLOT must be 1..$N" >&2
+	exit 2
+fi
+CROC=${CROC:-./croc}
+[ -x "$CROC" ] || [ ! -x ./croc.exe ] || CROC=./croc.exe
+if ! "$CROC" send --help 2>&1 | grep -q -- '--route'; then
+	echo "$CROC is too old (no --route): build it from this commit with: go build -o croc ." >&2
+	exit 1
+fi
+work=$HOME/croc-v3-$BENCH_ID
+mkdir -p "$work"
+log=$work/recv-$slot.log
+echo "receiver $slot: log in $log"
+
+# receive DIR CASE METHOD CODE runs croc once.
+receive() {
+	local dir=$1 c=$2 m=$3
+	if [ "$m" = multi ]; then
+		CROC_SECRET=$4 "$CROC" --ignore-stdin --relay "$RELAY" --out "$dir" --name "r$slot" --multi
+	elif [ "$c" = real ]; then
+		# croc 1-1 as people run it: croc's public relays, whose password is
+		# not ours.
+		env -u CROC_PASS CROC_SECRET="$4" "$CROC" --yes --ignore-stdin --out "$dir"
+	else
+		CROC_SECRET=$4 "$CROC" --yes --ignore-stdin --relay "$RELAY" --out "$dir"
+	fi
+}
+
+# Check-in: a tiny multi-send through the hub. It tells the sender this
+# receiver's IP (for the per-receiver limits) and that it is here.
+if ((FROM_ROUND == 1)); then
+	echo "checking in (waits for the sender)..."
+	dir=$work/checkin
+	deadline=$((SECONDS + ROUND_TIMEOUT))
+	until rm -rf "$dir" && mkdir -p "$dir" &&
+		CROC_SECRET=$(code 0 0) "$CROC" --ignore-stdin --relay "$RELAY" --out "$dir" --name "r$slot" --multi \
+			</dev/null 2>&1 | hide >>"$log"; do
+		if ((SECONDS >= deadline)); then
+			echo "the sender never started" >&2
+			exit 1
+		fi
+		sleep 1
+	done
+	rm -rf "$dir"
+	echo "checked in; running the rounds"
+fi
+
+plan | while read -r i run c m; do
+	if [ "$m" = seq ]; then code=$(code "$i" "$slot"); else code=$(code "$i" 0); fi
+	dir=$work/round-$i
+	deadline=$((SECONDS + ROUND_TIMEOUT))
+	ok=failed
+	echo "== round $i run $run case $c $m" >>"$log"
+	while ((SECONDS < deadline)); do
+		rm -rf "$dir" && mkdir -p "$dir"
+		if receive "$dir" "$c" "$m" "$code" </dev/null 2>&1 | hide >>"$log"; then # pipefail: croc's status
+			ok=done
+			break
+		fi
+		sleep 1 # no sender yet (croc 1-1 exits at once; multi-send after ~25 s)
+	done
+	rm -rf "$dir"
+	echo "round $i (run $run, case $c, $m): $ok"
+done
