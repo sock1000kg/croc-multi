@@ -75,6 +75,44 @@ turns() {
 	done
 }
 
+# CROC_DEBUG=1 runs every croc with --debug: the logs then show which
+# transport croc picked and where it waits.
+debug=()
+if [ "${CROC_DEBUG:-}" = 1 ]; then debug=(--debug); fi
+
+# show copies croc's output to the log and, every SHOW_EVERY seconds [10],
+# prints croc's latest status line to the terminal, or how long croc has been
+# silent: a slow transfer then looks slow, and a stalled one stalled.
+show() {
+	if ! command -v perl >/dev/null; then
+		cat
+		return
+	fi
+	perl -e '
+		use IO::Select;
+		$| = 1;
+		my $every = $ARGV[0];
+		my $sel = IO::Select->new(\*STDIN);
+		my ($t0, $cur, $buf) = (time, "", "");
+		my ($last, $seen) = ($t0, $t0);
+		while (1) {
+			if ($sel->can_read(1)) {
+				my $n = sysread STDIN, $buf, 65536;
+				last unless $n;
+				print $buf;
+				$seen = time;
+				for (split /[\r\n]+/, $buf) { $cur = $_ if /\S/ && !/^\[debug\]/ }
+			}
+			next if time - $last < $every;
+			$last = time;
+			(my $s = $cur) =~ s/^\s+|\s+$//g;
+			$s = substr $s, 0, 140;
+			my $quiet = time - $seen >= $every ? sprintf("  (no new output for %ds)", time - $seen) : "";
+			printf STDERR "      %4ds  %s%s\n", time - $t0, $s, $quiet;
+		}
+	' "${SHOW_EVERY:-10}"
+}
+
 # hide removes the relay password from croc output before it is saved.
 hide() {
 	if command -v perl >/dev/null; then

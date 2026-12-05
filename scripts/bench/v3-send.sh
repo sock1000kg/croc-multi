@@ -123,8 +123,8 @@ if [ -z "${RECV_IPS:-}" ]; then
 	echo "Waiting for $N receivers to check in..."
 	[ -f "$out/checkin.bin" ] || head -c 1M /dev/urandom >"$out/checkin.bin"
 	CROC_SECRET=$(code 0 0) timeout --foreground "$ROUND_TIMEOUT" \
-		"$CROC" --ignore-stdin --relay "$RELAY" send --receivers "$N" --route hub "$out/checkin.bin" \
-		</dev/null 2>&1 | hide >"$out/checkin.log" || {
+		"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" send --receivers "$N" --route hub "$out/checkin.bin" \
+		</dev/null 2>&1 | hide | show >"$out/checkin.log" || {
 		echo "check-in failed; see $out/checkin.log" >&2
 		exit 1
 	}
@@ -172,11 +172,11 @@ while read -r i run c m; do
 			ok=yes
 			if [ "$c" = real ]; then
 				env -u CROC_PASS CROC_SECRET="$(code "$i" "$slot")" timeout --foreground "$ROUND_TIMEOUT" \
-					"$CROC" --ignore-stdin send "$file" </dev/null 2>&1 | hide >>"$log" || ok=no
+					"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin send "$file" </dev/null 2>&1 | hide | show >>"$log" || ok=no
 			else
 				CROC_SECRET=$(code "$i" "$slot") timeout --foreground "$ROUND_TIMEOUT" \
-					"$CROC" --ignore-stdin --relay "$RELAY" send --no-local --transport relay "$file" \
-					</dev/null 2>&1 | hide >>"$log" || ok=no
+					"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" send --no-local --transport relay "$file" \
+					</dev/null 2>&1 | hide | show >>"$log" || ok=no
 			fi
 			t=$(since "$t0")
 			echo "   r$slot (turn $order): ${t}s $ok"
@@ -188,8 +188,8 @@ while read -r i run c m; do
 		# Each output line gets the time since t0, to time every receiver
 		# from the same start as the turns.
 		CROC_SECRET=$(code "$i" 0) timeout --foreground "$ROUND_TIMEOUT" \
-			"$CROC" --ignore-stdin --relay "$RELAY" send --receivers "$N" --route "$route" "$file" \
-			</dev/null 2>&1 | hide | while IFS= read -r line; do
+			"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" send --receivers "$N" --route "$route" "$file" \
+			</dev/null 2>&1 | hide | show | while IFS= read -r line; do
 			printf '%s %s\n' "$(since "$t0")" "$line"
 		done >>"$log" || true
 		python3 - "$log" "$i" "$run" "$c" "$N" >>"$csv" <<'PY'

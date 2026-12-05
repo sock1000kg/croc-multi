@@ -32,13 +32,13 @@ echo "receiver $slot: log in $log"
 receive() {
 	local dir=$1 c=$2 m=$3
 	if [ "$m" = multi ]; then
-		CROC_SECRET=$4 "$CROC" --ignore-stdin --relay "$RELAY" --out "$dir" --name "r$slot" --multi
+		CROC_SECRET=$4 "$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" --out "$dir" --name "r$slot" --multi
 	elif [ "$c" = real ]; then
 		# croc 1-1 as people run it: croc's public relays, whose password is
 		# not ours.
-		env -u CROC_PASS CROC_SECRET="$4" "$CROC" --yes --ignore-stdin --out "$dir"
+		env -u CROC_PASS CROC_SECRET="$4" "$CROC" ${debug[@]+"${debug[@]}"} --yes --ignore-stdin --out "$dir"
 	else
-		CROC_SECRET=$4 "$CROC" --yes --ignore-stdin --relay "$RELAY" --out "$dir"
+		CROC_SECRET=$4 "$CROC" ${debug[@]+"${debug[@]}"} --yes --ignore-stdin --relay "$RELAY" --out "$dir"
 	fi
 }
 
@@ -49,8 +49,8 @@ if ((FROM_ROUND == 1)); then
 	dir=$work/checkin
 	deadline=$((SECONDS + ROUND_TIMEOUT))
 	until rm -rf "$dir" && mkdir -p "$dir" &&
-		CROC_SECRET=$(code 0 0) "$CROC" --ignore-stdin --relay "$RELAY" --out "$dir" --name "r$slot" --multi \
-			</dev/null 2>&1 | hide >>"$log"; do
+		CROC_SECRET=$(code 0 0) "$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" --out "$dir" --name "r$slot" --multi \
+			</dev/null 2>&1 | hide | show >>"$log"; do
 		if ((SECONDS >= deadline)); then
 			echo "the sender never started" >&2
 			exit 1
@@ -69,7 +69,7 @@ while read -r i run c m; do
 	echo "== round $i run $run case $c $m" >>"$log"
 	while ((SECONDS < deadline)); do
 		rm -rf "$dir" && mkdir -p "$dir"
-		if receive "$dir" "$c" "$m" "$code" </dev/null 2>&1 | hide >>"$log"; then # pipefail: croc's status
+		if receive "$dir" "$c" "$m" "$code" </dev/null 2>&1 | hide | show >>"$log"; then # pipefail: croc's status
 			ok=done
 			break
 		fi
