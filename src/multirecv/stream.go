@@ -38,6 +38,15 @@ type Stats struct {
 	kept    bool          // partial files and sidecar kept: re-running resumes
 }
 
+const (
+	// controlReject is multisession.Reject's message type: the sender refuses
+	// this receiver after its "ready" (e.g. "locked") and then kicks it.
+	controlReject = "reject"
+	// rejectGrace is how long a broken link waits for a reject that was sent
+	// just before the kick.
+	rejectGrace = 200 * time.Millisecond
+)
+
 // receiveConfig is what Receive adds to ReceiveStream: the 1-1 route.
 type receiveConfig struct {
 	direct     DirectFunc    // nil: a "direct" goes straight back to the hub
@@ -172,6 +181,16 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 		status("Quay lại nhận qua relay")
 		return ready(reason)
 	}
+	// rejected handles the sender's refusal after "ready" (e.g. "locked": every
+	// slot is taken). A receiver that has nothing on disk yet removes the
+	// placeholders and the sidecar New created, so no resume hint is shown.
+	rejected := func(c multiwire.Control) error {
+		if receiver != nil && receiver.received == 0 {
+			err := receiver.Close(false)
+			receiver, finished = nil, err == nil
+		}
+		return fmt.Errorf("session rejected: %s", c.Reason)
+	}
 	var childDone <-chan struct{} // child.done while croc 1-1 runs
 	lastProgress := time.Time{}
 	for {
@@ -181,6 +200,15 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 
 		case d := <-dataCh:
 			if d.err != nil {
+				// The sender kicks right after a reject; the reject may still
+				// be on its way from the control reader.
+				select {
+				case c := <-controlCh:
+					if c.Type == controlReject {
+						return stats, rejected(c)
+					}
+				case <-time.After(rejectGrace):
+				}
 				return stats, fmt.Errorf("receive data: %w", d.err)
 			}
 			if receiver == nil {
@@ -220,6 +248,8 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 
 		case c := <-controlCh:
 			switch {
+			case c.Type == controlReject:
+				return stats, rejected(c)
 			case c.Type == multiwire.ControlDirect && receiver != nil && c.Secret != "":
 				// Stop taking DATA, save the sidecar, hand the files to croc.
 				written = receiver.received

@@ -59,7 +59,7 @@ croc --relay <IP>:9009 --out ~/nhan-<lượt> --multi <CODE>
 
 - Cờ toàn cục (`--relay`, `--out`, `--debug`) đứng **trước** `send` / `--multi`.
 - Bỏ `--code` để croc tự sinh code ba từ; gửi code cho người nhận.
-- Nếu `--timeout` chưa được sửa (`plan.md` mục 11) thì thêm `--timeout 3h` cho người gửi.
+- v2 bỏ cờ `--timeout` của người gửi: người gửi chờ đến khi đủ N người nhận xong hoặc Ctrl+C.
 - Một máy chạy nhiều người nhận được, nhưng chung đường xuống: số đo đó không dùng để kết luận
   tốc độ.
 
@@ -138,9 +138,22 @@ Người nhận, cái cần nhìn:
   croc 1-1". croc 1-1 hỏng 4 lần liền (lần đầu + 3 lần thử lại, cách 2 giây) thì in "Quay lại nhận
   qua relay" và nhận tiếp qua hub từ file dở.
 
-Bài cần phần của ai (tới 04/12): bài 5 chạy được ngay (người gửi khởi động lại; đã thử 300 MiB,
-`resumed=` khớp phần trên đĩa); bài 1, 2, 7, 8 cần V1c (N: bỏ phòng chờ); bài 3, 4 cần V1g (T:
-`multidirect`) và V1d; bài 6, 9 cần V1b (đã ghép).
+- Người thứ N+1 (bài 7) nhận "session rejected: locked", thoát mã 1 và không để lại file nào trong `--out`.
+
+Kết quả 05/12 (Windows, relay cục bộ, 300 MiB, `develop-v2` `cc9169a3` + sửa `reject` của L):
+
+| # | Kết quả |
+|---|---|
+| 1 | Đạt: 3 người vào cách nhau 5 giây, `sha256` khớp, `ratio=1.001` |
+| 2 | Đạt: kill -9 người nhận lúc ~70 %, chạy lại cùng lệnh: cùng slot (đồng hồ `send-peer` tính từ START đầu), `resumed=228229120` = phần trên đĩa, chỉ tải thêm 82 MiB |
+| 3, 4 | **Chưa thử**: cần V1d (N: người gửi chọn đường, gửi `direct`, cờ `--route`), chưa có trên nhánh nào |
+| 5 | Đạt: kill -9 người gửi, người nhận in thông báo D16 và giữ file dở; chạy lại người gửi rồi người nhận: nối tiếp, `sha256` khớp |
+| 6 | Đạt: thư mục spool rỗng sau khi người gửi thoát, kể cả khi bị kill |
+| 7 | Đạt sau khi sửa: trước đó người thứ 4 chỉ thấy `receive data: EOF` và giữ một file rỗng đủ kích thước + tệp trạng thái |
+| 8 | **Chưa thử**: cần terminal thật để trả lời câu hỏi `--approve`, làm tay |
+| 9 | Đạt: `go run ./tools/faultinject --relay 127.0.0.1:9109 --mode stall`, người đứng bị loại sau 30 s, 2 người còn lại đủ 32 MB |
+
+`TestV2FullInMemory` (`src/multirecv/v2_integration_test.go`) chạy bài 1, 2, 6, 7 bằng `multisend.Send` và `multirecv.Receive` thật qua relay croc chạy trong cùng tiến trình (8 MiB, dưới 1 giây).
 
 ## 8. Dọn dẹp (D)
 
