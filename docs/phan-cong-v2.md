@@ -455,6 +455,15 @@ func command(ctx context.Context, exe, tempDir string, o Options, receive bool) 
 - Dòng `bench:`: `role=send-peer` thêm `route=hub|1-1`; `seconds` tính từ START của người đó (D13).
 - `src/cli/multi.go` (phần gửi, N): bỏ `--timeout`, thêm `--route` (mặc định `auto`, kiểm tra giá
   trị ngay khi đọc cờ).
+- Hợp đồng `multisend` → UI (V1h): `type Route string` với `RouteHub = "hub"`, `RouteDirect = "1-1"`
+  (cùng kiểu cho `slot.route` của N); `PeerProgress.Route` có ở `started`, và N gửi lại `started`
+  với `Route` mới mỗi lần chuyển hub ↔ 1-1 (V1d). `PeerProgress.Path` (mới) mang
+  `multidirect.Status.Path` trong `receiving` của người đi 1-1, cùng `Bytes = Status.Bytes`.
+- Dòng tiến độ: `[2] binh hub 64% 23.6 MB/s | [3] an 1-1/lan 61% 23.1 MB/s | đã tải lên`. Bỏ
+  "tải lên X MB/s": từ khi hub có đệm đĩa, tốc độ tải lên không còn bằng tốc độ người nhận nhanh
+  nhất; chỉ báo khi đã tải lên xong. Dòng `bench:`:
+  `bench: role=send-peer id=3 name=an-pc route=hub bytes=… seconds=… mbps=… result=done`
+  (`route` = đường lúc kết thúc).
 - Kiểm chứng (T): `src/cli/multi_ui_test.go` viết lại bằng chuỗi `PeerProgress` giả (không cần
   mạng): người vào giữa lúc tải lên có đồng hồ riêng; cột `hub`/`1-1`; `pause` thì không vẽ, `resume`
   vẽ lại; Ctrl+C in đúng `k/N` và tên người chưa xong; dòng `bench:` có `route=`. UI chỉ đọc

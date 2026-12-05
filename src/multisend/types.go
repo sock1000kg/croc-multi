@@ -24,8 +24,11 @@ type SendOptions struct {
 //	joined     the hub let it in; Addr is its IP (Name not known yet)
 //	rejected   admission failed; Reason says why
 //	ready      authenticated and ready; Name is its sanitized --name
-//	started    START sent for this connection, Route and Total set
-//	receiving  Bytes = plaintext bytes it has written so far
+//	started    START sent for this connection, Route, Started and Total set;
+//	           sent again with the new Route when the receiver moves between
+//	           the hub and croc 1-1 (V1d, D23–D25)
+//	receiving  Bytes = plaintext bytes it has written so far (on 1-1: what
+//	           the croc child sent, multidirect.Status.Bytes, with Path)
 //	done       finished, every hash matched
 //	failed     reported an error or its link broke; Reason says why
 //	left       disconnected (MEMBER_LEFT) before it was done
@@ -45,6 +48,15 @@ type PeerProgress struct {
 	State      string
 	ReceiverID string    // stable slot identity, set on ready
 	Started    time.Time // first START of the logical slot, preserved on reconnect
-	Route      string    // hub for V1c
+	Route      Route     // started; "" elsewhere
+	Path       string    // on RouteDirect: multidirect.Status.Path (lan, direct, derp, relay), "" if not known
 	Reason     string
 }
+
+// Route is how one receiver gets the data (slot.route, PeerProgress.Route).
+type Route string
+
+const (
+	RouteHub    Route = "hub" // DATA from the relay's hub
+	RouteDirect Route = "1-1" // a croc 1-1 child (src/multidirect, D20)
+)

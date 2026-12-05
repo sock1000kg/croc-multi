@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,9 +19,14 @@ import (
 )
 
 // sendUI draws the multi-send sender's output on stderr (phan-cong.md,
-// "Giao diện terminal"): one event line per receiver event (joined, ready,
-// left, done, ...), one live progress line for every receiver, and at the end
-// a summary plus the machine-readable "bench:" lines ("Định dạng chung").
+// "Giao diện terminal"; v2: phan-cong-v2.md §3.7): one event line per
+// receiver event (joined, ready, left, done, ...), one live progress line for
+// every receiver with its route (hub or 1-1), and at the end a summary plus
+// the machine-readable "bench:" lines ("Định dạng chung").
+//
+// There is no lobby (D1): the upload starts at once, and each receiver has
+// its own clock from its first START (D13), so one that joins mid-upload is
+// timed from when it joined.
 //
 // multisend.Send calls update from several goroutines (serialized, but some
 // may still arrive after Send returned), and the ticker redraws the progress
@@ -34,9 +41,10 @@ type sendUI struct {
 	want  int // --receivers
 	peers map[uint16]*peerView
 
-	total    int64     // manifest TotalSize, known at "sending"
-	start    time.Time // the upload began; zero while in the lobby
-	uploaded int64     // ciphertext bytes sent to the hub, known at "uploaded"
+	total      int64     // manifest TotalSize, known at "sending"
+	start      time.Time // the upload began (the session's clock)
+	uploaded   int64     // ciphertext bytes sent to the hub, known at "uploaded"
+	uploadDone bool      // "uploaded" arrived
 
 	paused        bool
 	deferredLines []string
@@ -55,8 +63,11 @@ type peerView struct {
 	addr       string // IP from MEMBER_JOINED
 	state      string // joined, ready, receiving, done, failed, left
 	reason     string
+	route      multisend.Route // from "started"; "" before it
+	path       string          // 1-1 only: lan, direct, derp, relay; "" if not known
 
 	ready   bool         // got the dataKey and said ready
+	started time.Time    // first START of its slot: its clock (D13); zero before it
 	bytes   int64        // plaintext bytes it reported written
 	speed   float64      // bytes/s over the last speedWindow
 	samples []rateSample // recent reports, for speed
@@ -128,7 +139,7 @@ func (u *sendUI) update(p multisend.PeerProgress) {
 		u.event(fmt.Sprintf("Bắt đầu gửi %s cho %d người nhận", formatSize(p.Total), u.want))
 		return
 	case "uploaded":
-		u.uploaded = p.Bytes
+		u.uploaded, u.uploadDone = p.Bytes, true
 		return
 	}
 
@@ -165,11 +176,26 @@ func (u *sendUI) update(p multisend.PeerProgress) {
 			v.receiverID = p.ReceiverID
 		}
 		v.state, v.ready = "ready", true
-		// Not "starting" even at want/want: the lobby may still apply a
-		// queued leave and keep waiting. "sending" says when it starts.
 		u.event(fmt.Sprintf("[%d] %s sẵn sàng (%d/%d)", v.id, v.label(), u.readyCount(), u.want))
+	case "started":
+		if v.started.IsZero() {
+			// Started is the slot's first START, kept across reconnects.
+			v.started = p.Started
+			if v.started.IsZero() {
+				v.started = now
+			}
+		}
+		prev := v.route
+		v.route, v.path = p.Route, p.Path
+		if prev != "" && prev != p.Route {
+			v.samples = nil // the speed on the old route says nothing about the new one
+			u.event(fmt.Sprintf("[%d] %s chuyển sang %s ở %s", v.id, v.label(), routeVI(p.Route), u.percent(v.bytes)))
+		}
 	case "receiving":
 		u.sample(v, p.Bytes, now)
+		if p.Path != "" {
+			v.path = p.Path
+		}
 		if v.state == "ready" {
 			v.state = "receiving"
 		}
@@ -178,13 +204,13 @@ func (u *sendUI) update(p multisend.PeerProgress) {
 		if u.total > 0 {
 			v.bytes = u.total
 		}
-		s := u.seconds(v.end)
-		u.event(fmt.Sprintf("[%d] %s xong: %s trong %.2f s (%.1f Mbit/s)", v.id, v.label(), formatSize(v.bytes), s, mbitPerSec(v.bytes, s)))
+		s := u.peerSeconds(v)
+		u.event(fmt.Sprintf("[%d] %s xong qua %s: %s trong %.2f s (%.1f Mbit/s)", v.id, v.label(), v.routeLabel(), formatSize(v.bytes), s, mbitPerSec(v.bytes, s)))
 	case "failed", "left":
-		if !v.ready || u.start.IsZero() {
-			// Still in the lobby: it simply leaves, its slot is free again.
+		if !v.ready {
+			// Left while authenticating: it never had a slot.
 			delete(u.peers, p.ID)
-			u.event(fmt.Sprintf("[%d] %s rời phòng chờ", v.id, v.label()))
+			u.event(fmt.Sprintf("[%d] %s rời đi trước khi sẵn sàng", v.id, v.label()))
 			return
 		}
 		v.state, v.end, v.reason = p.State, now, p.Reason
@@ -219,10 +245,11 @@ func (u *sendUI) sample(v *peerView, bytes int64, now time.Time) {
 	v.samples = v.samples[i:]
 	if span := now.Sub(v.samples[0].at); span >= speedMinSpan {
 		v.speed = float64(bytes-v.samples[0].bytes) / span.Seconds()
-	} else if !u.start.IsZero() {
-		// Too few reports yet: average since "sending", which is a local
-		// clock and is not affected by bunching.
-		if dt := now.Sub(u.start).Seconds(); dt > 0 {
+	} else if from := v.clockStart(u.start); !from.IsZero() {
+		// Too few reports yet: average since its START, a local clock not
+		// affected by bunching. A resumed receiver's bytes include what it
+		// had before, so this can run high for its first second.
+		if dt := now.Sub(from).Seconds(); dt > 0 {
 			v.speed = float64(bytes) / dt
 		}
 	}
@@ -290,14 +317,13 @@ func (u *sendUI) drawProgress() {
 
 // progressLine is e.g.
 //
-//	[2] binh-laptop 64% 23.6 MB/s | [3] an-pc 61% 23.1 MB/s | tải lên 23.8 MB/s
+//	[2] binh-laptop hub 64% 23.6 MB/s | [3] an-pc 1-1/lan 61% 23.1 MB/s | đã tải lên
 //
-// The upload speed is the fastest active receiver's: the hub never lets the
-// sender run more than one 8 MB queue ahead of a receiver.
+// Each receiver shows its route. The upload no longer follows the receivers
+// (the hub buffers it on disk, D4), so its speed is not any receiver's; the
+// line only says when it is finished.
 func (u *sendUI) progressLine() string {
 	var parts []string
-	var upload float64
-	active := false
 	for _, v := range u.sortedPeers() {
 		if !v.ready {
 			continue
@@ -310,25 +336,28 @@ func (u *sendUI) progressLine() string {
 		case "left":
 			parts = append(parts, fmt.Sprintf("[%d] %s mất kết nối", v.id, v.name))
 		default:
-			parts = append(parts, fmt.Sprintf("[%d] %s %s %.1f MB/s", v.id, v.name, u.percent(v.bytes), v.speed/1e6))
-			upload = max(upload, v.speed)
-			active = true
+			if v.started.IsZero() {
+				parts = append(parts, fmt.Sprintf("[%d] %s chờ bắt đầu", v.id, v.name))
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("[%d] %s %s %s %.1f MB/s", v.id, v.name, v.routeLabel(), u.percent(v.bytes), v.speed/1e6))
 		}
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	line := strings.Join(parts, " | ")
-	if active {
-		line += fmt.Sprintf(" | tải lên %.1f MB/s", upload/1e6)
+	if u.uploadDone {
+		line += " | đã tải lên"
 	}
 	return line
 }
 
 // finish stops the live line and prints the summary and the bench lines.
 // sendErr is what multisend.Send returned. Nothing is printed for a session
-// that never started uploading (e.g. the lobby timed out): there is nothing
-// to measure, and Send's error says why.
+// that never started uploading: there is nothing to measure, and Send's
+// error says why. After Ctrl+C (sendErr wraps context.Canceled) the summary
+// lists who was not done and how many never joined.
 func (u *sendUI) finish(sendErr error) {
 	u.mu.Lock()
 	if u.quit != nil {
@@ -352,7 +381,10 @@ func (u *sendUI) finish(sendErr error) {
 		}
 		if v.end.IsZero() { // Send gave up before this receiver finished
 			v.state, v.end = "failed", end
-			if sendErr != nil {
+			switch {
+			case errors.Is(sendErr, context.Canceled):
+				v.state, v.reason = "stopped", "Ctrl+C"
+			case sendErr != nil:
 				v.reason = sendErr.Error()
 			}
 		}
@@ -389,17 +421,20 @@ func (u *sendUI) finish(sendErr error) {
 	fmt.Fprintln(u.w, summary)
 	for _, v := range ended {
 		if v.state != "done" {
-			fmt.Fprintf(u.w, "  [%d] %s: %s\n", v.id, v.label(), v.state+reasonSuffix(v.reason))
+			fmt.Fprintf(u.w, "  [%d] %s: %s ở %s\n", v.id, v.label(), stateVI(v.state)+reasonSuffix(v.reason), u.percent(v.bytes))
 		}
 	}
+	if missing := u.want - len(ended); missing > 0 {
+		fmt.Fprintf(u.w, "  %d người nhận chưa vào\n", missing)
+	}
 	for _, v := range ended {
-		s := u.seconds(v.end)
+		s := u.peerSeconds(v)
 		result := v.state
 		if result != "done" && result != "left" {
 			result = "failed"
 		}
-		fmt.Fprintf(u.w, "bench: role=send-peer id=%d name=%s bytes=%d seconds=%.2f mbps=%.1f result=%s\n",
-			v.id, benchToken(v.name), v.bytes, s, mbitPerSec(v.bytes, s), result)
+		fmt.Fprintf(u.w, "bench: role=send-peer id=%d name=%s route=%s bytes=%d seconds=%.2f mbps=%.1f result=%s\n",
+			v.id, benchToken(v.name), v.benchRoute(), v.bytes, s, mbitPerSec(v.bytes, s), result)
 	}
 	fmt.Fprintf(u.w, "bench: role=send n=%d done=%d bytes=%d uploaded=%d ratio=%.3f seconds=%.2f mbps=%.1f\n",
 		u.want, done, u.total, u.uploaded, ratio, seconds, mbitPerSec(u.total, seconds))
@@ -424,12 +459,60 @@ func (u *sendUI) sortedPeers() []*peerView {
 	return out
 }
 
-// seconds since the upload started (the "Định dạng chung" clock).
-func (u *sendUI) seconds(t time.Time) float64 {
-	if u.start.IsZero() || t.Before(u.start) {
+// peerSeconds is how long v took: from its first START to its end (D13).
+func (u *sendUI) peerSeconds(v *peerView) float64 {
+	from := v.clockStart(u.start)
+	if from.IsZero() || v.end.Before(from) {
 		return 0
 	}
-	return t.Sub(u.start).Seconds()
+	return v.end.Sub(from).Seconds()
+}
+
+// clockStart is when v's clock starts: its first START, or the session's
+// start if it was never started.
+func (v *peerView) clockStart(session time.Time) time.Time {
+	if !v.started.IsZero() {
+		return v.started
+	}
+	return session
+}
+
+// routeLabel is "hub", "1-1" or "1-1/lan" (with the croc path once known).
+func (v *peerView) routeLabel() string {
+	switch {
+	case v.route == "":
+		return string(multisend.RouteHub)
+	case v.route == multisend.RouteDirect && v.path != "":
+		return string(v.route) + "/" + v.path
+	}
+	return string(v.route)
+}
+
+// benchRoute is the route on the bench line: hub or 1-1 (where it finished).
+func (v *peerView) benchRoute() string {
+	if v.route == "" {
+		return string(multisend.RouteHub)
+	}
+	return string(v.route)
+}
+
+func routeVI(r multisend.Route) string {
+	if r == multisend.RouteDirect {
+		return "croc 1-1"
+	}
+	return "hub"
+}
+
+func stateVI(state string) string {
+	switch state {
+	case "failed":
+		return "lỗi"
+	case "left":
+		return "mất kết nối"
+	case "stopped":
+		return "bị dừng"
+	}
+	return state
 }
 
 func (u *sendUI) percent(bytes int64) string {
@@ -452,7 +535,7 @@ func (v *peerView) label() string {
 	return "?"
 }
 
-// rejectReasonVI translates multisend's short lobby reasons.
+// rejectReasonVI translates multisend's short rejection reasons.
 func rejectReasonVI(reason string) string {
 	switch reason {
 	case "wrong code":
@@ -461,8 +544,8 @@ func rejectReasonVI(reason string) string {
 		return "người gửi từ chối"
 	case "timed out":
 		return "quá hạn xác thực"
-	case "lobby closed":
-		return "phòng chờ đã đóng"
+	case "locked":
+		return "đã đủ người nhận"
 	case "busy":
 		return "sai code quá nhiều lần gần đây, tạm không nhận người mới"
 	}
