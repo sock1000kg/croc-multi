@@ -54,10 +54,14 @@ Người nhận (mỗi người một thư mục trống, có sẵn):
 
 ```bash
 mkdir -p ~/nhan-<lượt>
-croc --relay <IP>:9009 --out ~/nhan-<lượt> --multi <CODE>
+CROC_SECRET=<CODE> croc --relay <IP>:9009 --out ~/nhan-<lượt> --multi
 ```
 
 - Cờ toàn cục (`--relay`, `--out`, `--debug`) đứng **trước** `send` / `--multi`.
+- Trên Linux và macOS, croc không nhận code trên dòng lệnh (người khác thấy được qua `ps`): người
+  nhận đặt code vào `CROC_SECRET`, người gửi muốn tự chọn code cũng dùng `CROC_SECRET` thay cho
+  `--code`. Windows thì nhận được `--multi <CODE>`.
+- Thư mục `--out` phải có sẵn, giống croc 1-1; thiếu thì người nhận báo lỗi ngay, trước khi vào phòng.
 - Bỏ `--code` để croc tự sinh code ba từ; gửi code cho người nhận.
 - v2 bỏ cờ `--timeout` của người gửi: người gửi chờ đến khi đủ N người nhận xong hoặc Ctrl+C.
 - Một máy chạy nhiều người nhận được, nhưng chung đường xuống: số đo đó không dùng để kết luận
@@ -120,7 +124,8 @@ bài 2, 5, 7 dưới đây.
 croc relay --ports 9109,9110,9111,9112,9113 --multi-spool-dir /tmp/croc-spool
 head -c 300M /dev/urandom > 300m.bin
 croc --relay 127.0.0.1:9109 send --receivers 3 300m.bin
-croc --relay 127.0.0.1:9109 --name A --out ~/nhan-A --multi <CODE> 2> A.log
+mkdir -p ~/nhan-A
+CROC_SECRET=<CODE> croc --relay 127.0.0.1:9109 --name A --out ~/nhan-A --multi 2> A.log
 ```
 
 Người nhận, cái cần nhìn:

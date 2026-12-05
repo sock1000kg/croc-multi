@@ -1,6 +1,7 @@
 package multirecv
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,6 +96,14 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	name := opts.Name
 	if name == "" {
 		name, _ = os.Hostname()
+	}
+	// Like croc 1-1 (it changes into --out first), a missing output folder
+	// fails before joining, so the sender never sees a receiver that cannot
+	// write.
+	if info, err := os.Stat(cmp.Or(opts.OutDir, ".")); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("%s is not a folder", opts.OutDir)
 	}
 	var link *multisession.Link
 	var err error

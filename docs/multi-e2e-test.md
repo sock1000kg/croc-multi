@@ -10,7 +10,8 @@ Người gửi và người nhận đều in một dòng `bench:` ra stderr khi 
 `phan-cong.md`, mục "Giao diện terminal"):
 
 ```bash
-croc --relay <IP>:9009 --name <tên> --out ~/nhan-<lượt> --multi <CODE> 2> lượt-<lượt>.log
+mkdir -p ~/nhan-<lượt>
+CROC_SECRET=<CODE> croc --relay <IP>:9009 --name <tên> --out ~/nhan-<lượt> --multi 2> lượt-<lượt>.log
 grep '^bench:' lượt-<lượt>.log
 sha256sum ~/nhan-<lượt>/<file>
 ```
