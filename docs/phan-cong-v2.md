@@ -376,10 +376,13 @@ tranh chấp dữ liệu toàn cục duy nhất), còn tắt `Quiet` thì croc i
 
 ```go
 type Options struct {
-    Relay, RelayPass, Secret string
+    Relay, RelayPass string // rỗng (bình thường): relay công cộng của croc; test đặt relay cục bộ
+    Secret     string
     Paths      []string // chỉ người gửi: đúng các đối số người dùng đưa (croc tự duyệt thư mục)
-    Exclusions []string // chỉ người gửi: từ buildManifest (D10)
+    Exclusions []string // chỉ người gửi: từ buildManifest (D10), tính từ **bên trong** mỗi thư mục
+                        // trong Paths ("sub/fifo", không phải "share/sub/fifo"), như croc --exclude-file
     OutDir     string   // chỉ người nhận
+    Debug      bool     // giữ đầu ra của con (với --debug) trong file log tạm
 }
 type Status struct {
     Path  string // "lan" | "direct" | "derp" | "relay" | "" (chưa chọn)
@@ -388,13 +391,19 @@ type Status struct {
 // onStatus được gọi khoảng mỗi giây với nội dung tệp trạng thái của croc con (D25); có thể nil.
 func Send(ctx context.Context, o Options, onStatus func(Status)) error // trả lỗi khi con thoát khác 0 hay ctx hủy
 func Receive(ctx context.Context, o Options) error
-func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thuần, test bảng
+// ReceiveFunc trả một multirecv.DirectFunc dùng Receive với cấu hình relay của base (CLI gắn vào
+// ReceiveOptions.Direct).
+func ReceiveFunc(base Options) func(ctx context.Context, secret, outDir string) error
+// hàm thuần, test bảng; exe và thư mục tạm do Send/Receive truyền vào để test không cần I/O.
+// Lỗi khi một đường dẫn loại trừ có dấu phẩy (croc tách --exclude-file theo dấu phẩy).
+func command(ctx context.Context, exe, tempDir string, o Options, receive bool) (*exec.Cmd, error)
 ```
 
 - `command` dựng lệnh (test so chuỗi được):
   - chương trình: `os.Executable()`, tức chính binary `croc` đang chạy;
-  - cờ toàn cục **trước** lệnh con: `--yes --quiet --no-update-check --ignore-stdin`, **không** có
-    `--relay` và `--transport`: croc con dùng relay công cộng của croc và `auto` (D20, quyết định
+  - cờ toàn cục **trước** lệnh con: `--yes --no-update-check --ignore-stdin --quiet` (`--debug` thay
+    `--quiet` khi `Debug`), **không** có `--transport`, và không có `--relay` trừ khi `Options.Relay`
+    đặt (chỉ test): croc con dùng relay công cộng của croc và `auto` (D20, quyết định
     03/12; thứ tự LAN → tailcat đi thẳng → relay công cộng). Thiếu
     `--ignore-stdin` thì croc gửi coi stdin là pipe nếu nó không phải terminal, đọc stdin làm dữ liệu
     và không bao giờ gửi file (đã thử 03/12). Người nhận thêm
@@ -403,7 +412,9 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
     `--exclude-file` khi danh sách rỗng);
   - môi trường: `CROC_SECRET`, `CROC_CONFIG_DIR=<thư mục tạm rỗng>` (không đặt `CROC_PASS`: relay
     công cộng dùng mật khẩu mặc định; xóa thư mục tạm khi con
-    thoát), không đưa bí mật lên dòng lệnh; người gửi thêm
+    thoát), không đưa bí mật lên dòng lệnh; bỏ `CROC_SECRET`, `CROC_PASS`, `CROC_RELAY`,
+    `CROC_RELAY6`, `CROC_CONFIG_DIR`, `CROC_MULTI_STATUS_FILE`, `CROC_STORE_TOKEN` của tiến trình
+    cha (thiếu bước này thì `CROC_RELAY` của người dùng đổi relay của con); người gửi thêm
     `CROC_MULTI_STATUS_FILE=<thư mục tạm đó>/status.json`. `Send` đọc file mỗi giây (bỏ qua khi chưa
     có, đọc lỗi, hay nội dung không phải JSON hợp lệ: file được ghi đè tại chỗ nên có thể bắt gặp lúc
     rỗng hay ghi dở) và gọi `onStatus` với lần đọc hợp lệ gần nhất;
@@ -412,7 +423,7 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
   `cmd.WaitDelay = 3 * time.Second`, sau đó SIGKILL. Trên Windows `Signal(os.Interrupt)` lỗi nên con
   bị kill sau `WaitDelay`: test file dở vẫn còn.
 - Thứ tự và đường lui (không dùng hẹn giờ; đã thử: croc nhận không thấy người gửi thì tự thoát mã 1
-  sau ~5 giây, còn croc gửi không có người nhận thì chờ mãi):
+  sau ~1–5 giây (relay cục bộ: ~1 giây), còn croc gửi không có người nhận thì chờ mãi):
   1. người gửi **khởi động con trước**, rồi mới gửi `direct{secret}`;
   2. người nhận chạy con; con thoát khác 0 thì thử lại tối đa 3 lần, cách nhau 2 giây (file dở được
      giữ, nên lần sau nối tiếp);
@@ -427,8 +438,10 @@ func command(ctx context.Context, o Options, receive bool) *exec.Cmd // hàm thu
   - người khác (N, L) chỉ gọi `Send`/`Receive`, không tự dựng `exec.Cmd`.
 - Đã thử (02/12, xem `plan-v2.md`, "Spike results"): nối tiếp file dở qua CLI con; hai lượt 1-1
   cùng lúc; `--exclude-file` loại đúng các mục bị bỏ qua, kể cả FIFO (không bị mở); con thoát
-  0,01 s sau `os.Interrupt`. **Còn phải thử:** Windows, nhiều hơn 2 lượt 1-1 cùng lúc, đường đi
-  thẳng qua NAT thật.
+  0,01 s sau `os.Interrupt`. V1g (05/12, `src/multidirect/*_test.go`): 4 lượt 1-1 cùng lúc qua
+  `Send`/`Receive` đều đúng; code thử phải là code thật (`codephrase.Generate`): croc lấy phòng từ
+  từ đầu tiên của code (hay 4 byte đầu với chuỗi khác), nên code tự đặt cùng tiền tố gặp nhau trong
+  một phòng. **Còn phải thử:** Windows, đường đi thẳng qua NAT thật.
 
 ### 3.7 Giao diện người gửi (T, V1h)
 
