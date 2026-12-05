@@ -1893,25 +1893,42 @@ func (c *Client) Send(filesInfo []FileInfo, emptyFoldersToTransfer []FileInfo, t
 	if !c.Options.OnlyLocal {
 		go func() {
 			defer c.markExternalIPReady()
-			route, routeErr := c.connectRelayControl(c.Options.RelayAddress6, c.Options.RelayAddress)
-			if routeErr != nil {
-				routeErr = fmt.Errorf("%w: could not connect to %s: %v", ErrRelayConnection, c.Options.RelayAddress, routeErr)
-				log.Debug(routeErr)
-				errchan <- routeErr
-				return
-			}
-			log.Debugf("banner: %s", route.banner)
-			log.Debugf("connection established: %+v", route.connection)
-			stopClose := context.AfterFunc(c.stop.ctx, route.connection.Close)
-			defer stopClose()
-			defer route.connection.Close()
-			// Preserve the public relay's observation before a direct route can
-			// switch the sender to its own loopback relay.
-			c.ExternalIP = route.externalIP
-			c.markExternalIPReady()
-			if routeErr = c.senderWaitForHandshake(route.connection); routeErr != nil {
-				errchan <- routeErr
-				return
+			var route relayControlResult
+			var routeErr error
+			for joins := 0; ; joins++ {
+				route, routeErr = c.connectRelayControl(c.Options.RelayAddress6, c.Options.RelayAddress)
+				if routeErr != nil {
+					routeErr = fmt.Errorf("%w: could not connect to %s: %v", ErrRelayConnection, c.Options.RelayAddress, routeErr)
+					log.Debug(routeErr)
+					errchan <- routeErr
+					return
+				}
+				log.Debugf("banner: %s", route.banner)
+				log.Debugf("connection established: %+v", route.connection)
+				stopClose := context.AfterFunc(c.stop.ctx, route.connection.Close)
+				// Preserve the public relay's observation before a direct route can
+				// switch the sender to its own loopback relay.
+				c.ExternalIP = route.externalIP
+				c.markExternalIPReady()
+				routeErr = c.senderWaitForHandshake(route.connection)
+				if routeErr == nil {
+					defer stopClose()
+					defer route.connection.Close()
+					break
+				}
+				stopClose()
+				route.connection.Close()
+				if !isStalePairing(routeErr) || joins >= stalePairingRejoins || c.ctxErr() != nil {
+					errchan <- routeErr
+					return
+				}
+				log.Debugf("relay peer left before its handshake (%v); joining the room again", routeErr)
+				select {
+				case <-time.After(stalePairingDelay):
+				case <-c.stop.ctx.Done():
+					errchan <- c.stop.ctx.Err()
+					return
+				}
 			}
 
 			c.setRelayControlRoute(route.address, route.capability, false)
