@@ -62,6 +62,7 @@ if without:
     rows = kept
     notes.append(f"receivers {', '.join('r' + s for s in sorted(without))} left out of every round")
 
+absent = set()
 cases = []
 for r in rows:
     if r["case"] not in cases:
@@ -78,6 +79,7 @@ for c in cases:
                 ok = r["ok"] == "yes" and r["seconds"] != ""
                 runs.setdefault(r["run"], []).append(float(r["seconds"]) if ok else None)
         good = {k: v for k, v in runs.items() if None not in v}
+        absent.update(r["slot"] for r in rows if r["case"] == c and r["method"] == m and r.get("note", "").startswith("absent"))
         failed = len(runs) - len(good)
         if not good:
             if failed:
@@ -88,8 +90,14 @@ for c in cases:
         room[m] = statistics.median(rooms)
         print(f"| {c} | {m} | {len(good)} | {room[m]:.1f} | {statistics.median(waits):.1f} | {failed} |")
     if len(room) == 2:
-        print(f"| {c} | multi / seq | | {room['multi'] / room['seq']:.2f} | | |")
+        x = room["seq"] / room["multi"]
+        word = f"{x:.1f}x faster" if x >= 1 else f"{1 / x:.1f}x slower"
+        print(f"| {c} | multi-send vs turns | | {word} | | |")
 
+if absent - without:
+    print(f"\nReceivers absent in some rounds: {', '.join('r' + s for s in sorted(absent - without))}. "
+          f"Runs with them count as failed; to compare the others, rerun with --without "
+          f"{','.join(sorted(absent - without))}.")
 if notes:
     print("\nCorrections:")
     for n in notes:

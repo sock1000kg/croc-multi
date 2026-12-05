@@ -262,14 +262,39 @@ thử lại mỗi giây). Log từng lượt nằm cạnh, đã che mật khẩu
 
 ### Bước 7. Khi có sự cố
 
-| Sự cố | Cách xử lý |
+Người gửi tự xử lý các sự cố hay gặp (`scripts/bench/v3-guard.py`), ghi lý do ở cột `note`:
+
+| Sự cố | Bench tự làm |
 |---|---|
-| Máy một người nhận tắt giữa chừng | Chạy lại `v3-recv.sh <slot>` với `FROM_ROUND=<số lượt người gửi đang chạy>` (dòng `== round k` cuối cùng của người gửi) |
-| Người gửi dừng giữa chừng | Mọi người chạy lại script của mình với cùng `BENCH_ID` và `FROM_ROUND=<lượt chưa xong>`; người gửi dùng lại IP của lượt điểm danh, các lượt từ đó được đo lại |
+| Lượt croc 1-1 hỏng ngay (`EOF`: người gửi vào đúng lúc lần thử trước của người nhận đang thoát) | Thử lại lượt đó, tối đa 5 lần (`note`: `tries=N`) |
+| Người nhận không vào lượt croc 1-1 trong `ABSENT_S` (60 s) | Bỏ lượt (`absent`) |
+| Lượt croc 1-1 không in gì trong `STALL_S` (120 s): tailcat dựng xong nhưng không có dữ liệu, croc không tự chuyển sang relay | Dừng lượt (`stall`), rồi gửi người nhận 1 MiB cùng mã để script của họ đi tiếp, không lệch lượt |
+| Lượt multi-send thiếu người nhận | Kết thúc khi mọi người đã vào đều xong và đã chờ `ABSENT_S` (`absent`) |
+
+Lượt chạy có người hỏng hoặc vắng không được tính vào trung vị (cột `failed runs`). Nếu một người
+nhận bỏ dở cả bench, so sánh những người còn lại:
+
+```bash
+python3 scripts/bench/v3-summary.py bench-v3-<BENCH_ID> --without 2
+```
+
+Sửa tay một kết quả (ví dụ người nhận vào muộn vì lý do ngoài bench): thêm dòng
+`round,slot,seconds,note` vào `bench-v3-<BENCH_ID>/adjust.csv` (`seconds` = `failed` để đánh dấu
+hỏng); bảng tóm tắt liệt kê mọi sửa đổi.
+
+| Sự cố còn phải làm tay | Cách xử lý |
+|---|---|
+| Máy một người nhận tắt rồi bật lại | Chạy lại `v3-recv.sh <slot>` với `FROM_ROUND=<lượt người gửi đang chạy>` |
+| Người gửi dừng giữa chừng | Mọi người chạy lại với cùng `BENCH_ID` và `FROM_ROUND=<lượt chưa xong>` |
 | Script người gửi bị kill hẳn, giới hạn còn trên VM | `ssh -i ~/.ssh/azure_rsa croc@4.194.10.64 sudo bash -s -- off < scripts/bench/shape.sh` |
 | Lượt điểm danh không xong | Kiểm tra mỗi người một slot khác nhau và cùng `BENCH_ID`, `N` |
-| Không SSH được vào VM | Chạy không giới hạn: `NO_SHAPE=1` (chỉ `real` còn ý nghĩa) |
-| Cả nhóm ở cùng một lớp | C và D không làm được (cùng IP). Chạy `CASES="real" NO_SHAPE=1`: đây là trường hợp LAN mà D26 nhắm tới |
+| Không SSH được vào VM (máy gửi chạy WSL: MTU, xem dưới) | Chạy không giới hạn: `NO_SHAPE=1` (chỉ `real` còn ý nghĩa) |
+| Cả nhóm ở cùng một lớp | C và D không làm được (cùng IP). Chạy `CASES="real" NO_SHAPE=1` |
+| Muốn biết croc kẹt ở đâu | Chạy với `CROC_DEBUG=1`: log từng lượt có thêm dòng `--debug` của croc |
+
+**MTU của máy gửi chạy WSL2:** nếu WSL khởi động lúc VPN đang bật, `eth0` giữ MTU nhỏ (1280) và
+tailcat (case `real`) đứng ở 0 byte; MTU quá lớn (1492, 1500) thì SSH tới VM và git bị treo. Bench
+đầu tiên chạy được với `sudo ip link set eth0 mtu 1400` (mất khi WSL khởi động lại).
 
 ## 9. Dọn dẹp (D)
 

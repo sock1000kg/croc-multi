@@ -94,9 +94,10 @@ fi
 out=$PWD/bench-v3-$BENCH_ID
 mkdir -p "$out"
 csv=$out/results.csv
-[ -f "$csv" ] || echo "round,run,case,method,slot,order,seconds,route,path,ok,ready" >"$csv"
+[ -f "$csv" ] || echo "round,run,case,method,slot,order,seconds,route,path,ok,ready,note" >"$csv"
 # Resuming: rounds from FROM_ROUND on run again, so their old rows go.
 awk -F, -v from="$FROM_ROUND" 'NR == 1 || $1 < from' "$csv" >"$csv.tmp" && mv "$csv.tmp" "$csv"
+[ -f "$out/unstick.bin" ] || head -c 1M /dev/urandom >"$out/unstick.bin"
 for c in $CASES; do
 	mb=$(size_mb "$c")
 	[ -f "$out/f-$mb.bin" ] || head -c "${mb}M" /dev/urandom >"$out/f-$mb.bin"
@@ -153,6 +154,62 @@ if [ "$(tr ' ' '\n' <<<"$RECV_IPS" | sort -u | wc -l)" -ne "$N" ] && [ $shaped =
 	echo "warning: receivers share a public IP (one network): cases C and D cannot limit them one by one" >&2
 fi
 
+# send1 CODE CASE FILE sends FILE once with croc 1-1, as case CASE does.
+send1() {
+	if [ "$2" = real ]; then
+		env -u CROC_PASS CROC_SECRET="$1" timeout --foreground "$ROUND_TIMEOUT" \
+			"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin send "$3" </dev/null 2>&1 | hide | show >>"$log"
+	else
+		CROC_SECRET=$1 timeout --foreground "$ROUND_TIMEOUT" \
+			"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" send --no-local --transport relay "$3" \
+			</dev/null 2>&1 | hide | show >>"$log"
+	fi
+}
+
+# unstick CODE CASE sends a receiver whose turn was ended a 1 MiB file on
+# the same code: its script is still waiting on that code, and moves on in
+# step once it has received something.
+unstick() {
+	local k
+	for k in 1 2 3 4 5 6; do
+		if log=$out/unstick.log ROUND_TIMEOUT=120 SHOW_EVERY=999999 send1 "$1" "$2" "$out/unstick.bin"; then
+			return
+		fi
+		sleep 10
+	done
+}
+
+# turn ROUND SLOT CASE FILE runs one croc 1-1 turn under v3-guard.py and
+# sets ok and note. A turn that fails at once lost a race with the
+# receiver's previous try, which was just ending: the receiver is still on
+# this code, so the turn is tried again.
+turn() {
+	local code tries=0 started guard marker=$out/.guard
+	code=$(code "$1" "$2")
+	while :; do
+		tries=$((tries + 1))
+		rm -f "$marker"
+		started=$SECONDS
+		python3 "$here/v3-guard.py" seq "$code" "$log" "$marker" 1 &
+		guard=$!
+		ok=yes
+		send1 "$code" "$3" "$4" || ok=no
+		wait "$guard" 2>/dev/null || true
+		note=$(cat "$marker" 2>/dev/null || true)
+		if [ -n "$note" ]; then
+			ok=no
+			if [ "$note" = stall ]; then unstick "$code" "$3" & fi
+			break
+		fi
+		if [ $ok = no ] && ((SECONDS - started < 10 && tries < 5)); then
+			sleep 2
+			continue
+		fi
+		break
+	done
+	((tries == 1)) || note="${note:+$note, }tries=$tries"
+}
+
 trap '[ $shaped = no ] || vm off >/dev/null 2>&1 || true' EXIT
 current=""
 while read -r i run c m; do
@@ -169,32 +226,28 @@ while read -r i run c m; do
 		order=0
 		for slot in $(turns "$run"); do
 			order=$((order + 1))
-			ok=yes
-			if [ "$c" = real ]; then
-				env -u CROC_PASS CROC_SECRET="$(code "$i" "$slot")" timeout --foreground "$ROUND_TIMEOUT" \
-					"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin send "$file" </dev/null 2>&1 | hide | show >>"$log" || ok=no
-			else
-				CROC_SECRET=$(code "$i" "$slot") timeout --foreground "$ROUND_TIMEOUT" \
-					"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" send --no-local --transport relay "$file" \
-					</dev/null 2>&1 | hide | show >>"$log" || ok=no
-			fi
+			turn "$i" "$slot" "$c" "$file"
 			t=$(since "$t0")
-			echo "   r$slot (turn $order): ${t}s $ok"
-			echo "$i,$run,$c,seq,$slot,$order,$t,1-1,,$ok," >>"$csv"
+			echo "   r$slot (turn $order): ${t}s $ok${note:+ ($note)}"
+			echo "$i,$run,$c,seq,$slot,$order,$t,1-1,,$ok,,$note" >>"$csv"
 		done
 	else
 		route=hub
 		[ "$c" != real ] || route=auto
 		# Each output line gets the time since t0, to time every receiver
 		# from the same start as the turns.
+		rm -f "$out/.guard"
+		python3 "$here/v3-guard.py" multi "$(code "$i" 0)" "$log" "$out/.guard" "$N" &
+		guard=$!
 		CROC_SECRET=$(code "$i" 0) timeout --foreground "$ROUND_TIMEOUT" \
 			"$CROC" ${debug[@]+"${debug[@]}"} --ignore-stdin --relay "$RELAY" send --receivers "$N" --route "$route" "$file" \
 			</dev/null 2>&1 | hide | show | while IFS= read -r line; do
 			printf '%s %s\n' "$(since "$t0")" "$line"
 		done >>"$log" || true
-		python3 - "$log" "$i" "$run" "$c" "$N" >>"$csv" <<'PY'
+		wait "$guard" 2>/dev/null || true
+		python3 - "$log" "$i" "$run" "$c" "$N" "$(cat "$out/.guard" 2>/dev/null || true)" >>"$csv" <<'PY'
 import re, sys
-log, i, run, case, n = sys.argv[1:]
+log, i, run, case, n, guard = sys.argv[1:]
 done, bench, ready = {}, {}, {}
 for line in open(log, encoding="utf-8", errors="replace"):
     t, _, rest = line.partition(" ")
@@ -211,9 +264,10 @@ for slot in range(1, int(n) + 1):
     name = f"r{slot}"
     route, path = bench.get(name, ("", ""))
     ok = "yes" if name in done else "no"
-    print(f"{i},{run},{case},multi,{slot},,{done.get(name, '')},{route},{path.strip('-')},{ok},{ready.get(name, '')}")
+    note = "absent" if guard == "absent" and name not in ready else ""
+    print(f"{i},{run},{case},multi,{slot},,{done.get(name, '')},{route},{path.strip('-')},{ok},{ready.get(name, '')},{note}")
 PY
-		awk -F, -v i="$i" '$1 == i && $4 == "multi" {printf "   r%s: %ss %s %s %s (joined at %ss)\n", $5, $7, $8, $9, $10, $11}' "$csv"
+		awk -F, -v i="$i" '$1 == i && $4 == "multi" {printf "   r%s: %ss %s %s %s (joined at %ss)%s\n", $5, $7, $8, $9, $10, $11, ($12 == "" ? "" : " (" $12 ")")}' "$csv"
 	fi
 	sleep "$GAP"
 done < <(plan)
