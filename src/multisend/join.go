@@ -241,6 +241,6 @@ func (s *sendCoordinator) startPeer(e peerEvent) error {
 	peerCtx, cancel := context.WithCancel(s.ctx)
 	sl.cancel = cancel
 	s.workers.Go(func() { s.watchPeer(peerCtx, e.id) })
-	s.report(PeerProgress{ID: e.id, State: "started", Route: "hub", Total: s.session.TotalSize, Started: sl.started})
+	s.report(PeerProgress{ID: e.id, State: "started", Route: RouteHub, Total: s.session.TotalSize, Started: sl.started})
 	return nil
 }

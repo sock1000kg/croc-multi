@@ -105,7 +105,12 @@ Or enable classic mode:      croc --classic
 	ui := newSendUI(receivers)
 	ui.startTicker()
 	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume})
-	ui.finish(err)
+	uiErr := err
+	if c.Context.Err() != nil {
+		// Ctrl+C: Send may have returned the closed link's error first.
+		uiErr = c.Context.Err()
+	}
+	ui.finish(uiErr)
 	if err != nil && c.Context.Err() != nil {
 		return errMultiSendInterrupted
 	}

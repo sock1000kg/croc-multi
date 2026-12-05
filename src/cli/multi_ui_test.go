@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -19,24 +21,37 @@ func fakeSendUI(want int) (*sendUI, *bytes.Buffer, *time.Time) {
 	return u, &out, &now
 }
 
+// started is the "started" event multisend sends after START.
+func started(id uint16, at time.Time, route multisend.Route, total int64) multisend.PeerProgress {
+	return multisend.PeerProgress{ID: id, State: "started", Route: route, Started: at, Total: total}
+}
+
+// The upload starts at once (no lobby, D1); a receiver that joins while it
+// runs is timed from its own START (D13), and the bench lines carry route=.
 func TestSendUIEventsAndBenchLines(t *testing.T) {
 	u, out, now := fakeSendUI(2)
 	const total = 1485169722
 	at := func(d time.Duration) { *now = now.Add(d) }
 
+	u.update(multisend.PeerProgress{State: "sending", Total: total})
 	u.update(multisend.PeerProgress{ID: 2, Addr: "203.0.113.5", State: "joined"})
 	u.update(multisend.PeerProgress{ID: 2, Name: "binh laptop", State: "ready"})
-	u.update(multisend.PeerProgress{ID: 3, Addr: "198.51.100.7", State: "joined"})
+	u.update(started(2, *now, multisend.RouteHub, total))
 	u.update(multisend.PeerProgress{ID: 4, Addr: "192.0.2.9", State: "joined"})
 	u.update(multisend.PeerProgress{ID: 4, State: "rejected", Reason: "wrong code"})
+	at(5 * time.Second) // an-pc joins 5 s into the upload
+	u.update(multisend.PeerProgress{ID: 3, Addr: "198.51.100.7", State: "joined"})
 	u.update(multisend.PeerProgress{ID: 3, Name: "an-pc", State: "ready"})
-	u.update(multisend.PeerProgress{State: "sending", Total: total})
-	at(30 * time.Second)
+	u.update(started(3, *now, multisend.RouteHub, total))
+	at(25 * time.Second)
 	u.update(multisend.PeerProgress{ID: 2, Bytes: total / 2, State: "receiving"})
 	u.update(multisend.PeerProgress{ID: 3, Bytes: total / 2, State: "receiving"})
 	at(31840 * time.Millisecond)
 	u.update(multisend.PeerProgress{ID: 3, State: "done"})
 	u.update(multisend.PeerProgress{State: "uploaded", Bytes: 1486955012})
+	if line := u.progressLine(); !strings.HasSuffix(line, " | [3] an-pc xong | đã tải lên") {
+		t.Errorf("progress line after the upload: %q", line)
+	}
 	at(1280 * time.Millisecond)
 	u.update(multisend.PeerProgress{ID: 2, State: "done"})
 	u.finish(nil)
@@ -45,17 +60,17 @@ func TestSendUIEventsAndBenchLines(t *testing.T) {
 
 	got := out.String()
 	for _, want := range []string{
+		"Bắt đầu gửi 1.38 GiB cho 2 người nhận\n",
 		"[2] 203.0.113.5 đã vào, đang xác thực\n",
 		"[2] binh laptop (203.0.113.5) sẵn sàng (1/2)\n",
 		"[4] 192.0.2.9 bị loại: sai code\n",
 		"[3] an-pc (198.51.100.7) sẵn sàng (2/2)\n",
-		"Bắt đầu gửi 1.38 GiB cho 2 người nhận\n",
-		"[2] binh laptop 50% 24.8 MB/s | [3] an-pc xong | tải lên 24.8 MB/s\n",
-		"[3] an-pc (198.51.100.7) xong: 1.38 GiB trong 61.84 s (192.1 Mbit/s)\n",
-		"[2] binh laptop (203.0.113.5) xong: 1.38 GiB trong 63.12 s (188.2 Mbit/s)\n",
+		"[2] binh laptop hub 50% 24.8 MB/s | [3] an-pc xong\n",
+		"[3] an-pc (198.51.100.7) xong qua hub: 1.38 GiB trong 56.84 s (209.0 Mbit/s)\n",
+		"[2] binh laptop (203.0.113.5) xong qua hub: 1.38 GiB trong 63.12 s (188.2 Mbit/s)\n",
 		"Tóm tắt: 2/2 xong. Tải lên 1.38 GiB (1.001x) trong 63.12 s (188.2 Mbit/s); chậm nhất [2]\n",
-		"bench: role=send-peer id=3 name=an-pc bytes=1485169722 seconds=61.84 mbps=192.1 result=done\n" +
-			"bench: role=send-peer id=2 name=binh_laptop bytes=1485169722 seconds=63.12 mbps=188.2 result=done\n" +
+		"bench: role=send-peer id=3 name=an-pc route=hub bytes=1485169722 seconds=56.84 mbps=209.0 result=done\n" +
+			"bench: role=send-peer id=2 name=binh_laptop route=hub bytes=1485169722 seconds=63.12 mbps=188.2 result=done\n" +
 			"bench: role=send n=2 done=2 bytes=1485169722 uploaded=1486955012 ratio=1.001 seconds=63.12 mbps=188.2\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -68,13 +83,127 @@ func TestSendUIEventsAndBenchLines(t *testing.T) {
 	}
 }
 
+// A receiver moved to croc 1-1 (V1d) shows "1-1" and, once the child knows
+// it, the path; its bytes come from the child's status (D17). One moved back
+// shows "hub" again. The bench line has the route it finished on.
+func TestSendUIRouteColumn(t *testing.T) {
+	u, out, now := fakeSendUI(2)
+	at := func(d time.Duration) { *now = now.Add(d) }
+	u.update(multisend.PeerProgress{State: "sending", Total: 1000})
+	for _, id := range []uint16{2, 3} {
+		u.update(multisend.PeerProgress{ID: id, Addr: "10.0.0." + string(rune('0'+id)), State: "joined"})
+		u.update(multisend.PeerProgress{ID: id, Name: "p" + string(rune('0'+id)), State: "ready"})
+		u.update(started(id, *now, multisend.RouteHub, 1000))
+	}
+	at(10 * time.Second)
+	u.update(multisend.PeerProgress{ID: 2, Bytes: 100, State: "receiving"})
+	u.update(multisend.PeerProgress{ID: 3, Bytes: 200, State: "receiving"})
+	u.update(started(2, *now, multisend.RouteDirect, 1000))
+	if line := u.progressLine(); line != "[2] p2 1-1 10% 0.0 MB/s | [3] p3 hub 20% 0.0 MB/s" {
+		t.Errorf("progress line after the move: %q", line)
+	}
+	at(time.Second)
+	u.update(multisend.PeerProgress{ID: 2, Bytes: 300, Path: "lan", State: "receiving"})
+	if line := u.progressLine(); !strings.HasPrefix(line, "[2] p2 1-1/lan 30% ") {
+		t.Errorf("progress line with the path: %q", line)
+	}
+	u.update(started(3, *now, multisend.RouteDirect, 1000))
+	u.update(started(3, *now, multisend.RouteHub, 1000)) // keepDirect said no (D25)
+	at(time.Second)
+	u.update(multisend.PeerProgress{ID: 2, State: "done"})
+	u.update(multisend.PeerProgress{ID: 3, State: "done"})
+	u.finish(nil)
+	got := out.String()
+	for _, want := range []string{
+		"[2] p2 (10.0.0.2) chuyển sang croc 1-1 ở 10%\n",
+		"[3] p3 (10.0.0.3) chuyển sang croc 1-1 ở 20%\n",
+		"[3] p3 (10.0.0.3) chuyển sang hub ở 20%\n",
+		"[2] p2 (10.0.0.2) xong qua 1-1/lan: ",
+		"bench: role=send-peer id=2 name=p2 route=1-1 bytes=1000 seconds=12.00 ",
+		"bench: role=send-peer id=3 name=p3 route=hub bytes=1000 seconds=12.00 ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q\n--- output ---\n%s", want, got)
+		}
+	}
+}
+
+// A receiver that drops and comes back (same ReceiverID, new member ID) keeps
+// one row and its clock from the slot's first START (D2, D5).
+func TestSendUIReconnectKeepsClock(t *testing.T) {
+	u, out, now := fakeSendUI(1)
+	at := func(d time.Duration) { *now = now.Add(d) }
+	first := *now
+	u.update(multisend.PeerProgress{State: "sending", Total: 1000})
+	u.update(multisend.PeerProgress{ID: 2, Addr: "10.0.0.2", State: "joined"})
+	u.update(multisend.PeerProgress{ID: 2, Name: "a", ReceiverID: "rid-a", State: "ready"})
+	u.update(started(2, first, multisend.RouteHub, 1000))
+	at(2 * time.Second)
+	u.update(multisend.PeerProgress{ID: 2, Bytes: 400, State: "receiving"})
+	u.update(multisend.PeerProgress{ID: 2, State: "left", Reason: "disconnected"})
+	at(3 * time.Second)
+	u.update(multisend.PeerProgress{ID: 5, Addr: "10.0.0.2", State: "joined"})
+	u.update(multisend.PeerProgress{ID: 5, Name: "a", ReceiverID: "rid-a", State: "ready"})
+	u.update(started(5, first, multisend.RouteHub, 1000))
+	at(5 * time.Second)
+	u.update(multisend.PeerProgress{ID: 5, State: "done"})
+	u.finish(nil)
+	got := out.String()
+	for _, want := range []string{
+		"[2] a (10.0.0.2) mất kết nối ở 40%\n",
+		"[5] a (10.0.0.2) sẵn sàng (1/1)\n",
+		"Tóm tắt: 1/1 xong.",
+		"bench: role=send-peer id=5 name=a route=hub bytes=1000 seconds=10.00 mbps=0.0 result=done\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q\n--- output ---\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "id=2 ") {
+		t.Errorf("the dropped connection kept its own bench line:\n%s", got)
+	}
+}
+
+// Ctrl+C: the summary says k/N, lists who was not done and how far they got,
+// and counts the receivers that never joined.
+func TestSendUIInterrupted(t *testing.T) {
+	u, out, now := fakeSendUI(3)
+	u.update(multisend.PeerProgress{State: "sending", Total: 1000})
+	for _, id := range []uint16{2, 3} {
+		u.update(multisend.PeerProgress{ID: id, Addr: "10.0.0." + string(rune('0'+id)), State: "joined"})
+		u.update(multisend.PeerProgress{ID: id, Name: "p" + string(rune('0'+id)), State: "ready"})
+		u.update(started(id, *now, multisend.RouteHub, 1000))
+	}
+	u.update(multisend.PeerProgress{ID: 4, Addr: "10.0.0.4", State: "joined"})
+	u.update(multisend.PeerProgress{ID: 4, State: "left"}) // never ready: no slot
+	*now = now.Add(4 * time.Second)
+	u.update(multisend.PeerProgress{ID: 2, State: "done"})
+	u.update(multisend.PeerProgress{ID: 3, Bytes: 250, State: "receiving"})
+	u.finish(fmt.Errorf("link closed: %w", context.Canceled))
+	got := out.String()
+	for _, want := range []string{
+		"[4] 10.0.0.4 rời đi trước khi sẵn sàng\n",
+		"Tóm tắt: 1/3 xong.",
+		"  [3] p3 (10.0.0.3): bị dừng (Ctrl+C) ở 25%\n",
+		"  1 người nhận chưa vào\n",
+		"bench: role=send-peer id=3 name=p3 route=hub bytes=250 seconds=4.00 mbps=0.0 result=failed\n",
+		"bench: role=send n=3 done=1 ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q\n--- output ---\n%s", want, got)
+		}
+	}
+}
+
 func TestSendUIReceiverLostMidTransfer(t *testing.T) {
 	u, out, now := fakeSendUI(2)
+	u.update(multisend.PeerProgress{State: "sending", Total: 1000})
 	u.update(multisend.PeerProgress{ID: 2, Addr: "10.0.0.2", State: "joined"})
 	u.update(multisend.PeerProgress{ID: 2, Name: "a", State: "ready"})
+	u.update(started(2, *now, multisend.RouteHub, 1000))
 	u.update(multisend.PeerProgress{ID: 3, Addr: "10.0.0.3", State: "joined"})
 	u.update(multisend.PeerProgress{ID: 3, Name: "b", State: "ready"})
-	u.update(multisend.PeerProgress{State: "sending", Total: 1000})
+	u.update(started(3, *now, multisend.RouteHub, 1000))
 	*now = now.Add(2 * time.Second)
 	u.update(multisend.PeerProgress{ID: 3, Bytes: 400, State: "receiving"})
 	u.update(multisend.PeerProgress{ID: 3, State: "left", Reason: "disconnected"})
@@ -87,9 +216,9 @@ func TestSendUIReceiverLostMidTransfer(t *testing.T) {
 	for _, want := range []string{
 		"[3] b (10.0.0.3) mất kết nối ở 40%\n",
 		"Tóm tắt: 1/2 xong.",
-		"  [3] b (10.0.0.3): left (disconnected)\n",
-		"bench: role=send-peer id=3 name=b bytes=400 seconds=2.00 mbps=0.0 result=left\n",
-		"bench: role=send-peer id=2 name=a bytes=1000 seconds=4.00 mbps=0.0 result=done\n",
+		"  [3] b (10.0.0.3): mất kết nối (disconnected) ở 40%\n",
+		"bench: role=send-peer id=3 name=b route=hub bytes=400 seconds=2.00 mbps=0.0 result=left\n",
+		"bench: role=send-peer id=2 name=a route=hub bytes=1000 seconds=4.00 mbps=0.0 result=done\n",
 		"bench: role=send n=2 done=1 bytes=1000 uploaded=1100 ratio=1.100 seconds=4.00 mbps=0.0\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -98,22 +227,32 @@ func TestSendUIReceiverLostMidTransfer(t *testing.T) {
 	}
 }
 
-// A lobby that never started uploading prints no summary or bench lines,
-// and a receiver leaving the lobby frees its place in the count.
-func TestSendUILobbyOnly(t *testing.T) {
-	u, out, _ := fakeSendUI(2)
+// pause (an approval question, §3.7) hides the progress line and holds event
+// lines; resume prints them and draws the line again.
+func TestSendUIPauseResume(t *testing.T) {
+	u, out, now := fakeSendUI(2)
+	u.tty = true
+	u.update(multisend.PeerProgress{State: "sending", Total: 1000})
 	u.update(multisend.PeerProgress{ID: 2, Addr: "10.0.0.2", State: "joined"})
 	u.update(multisend.PeerProgress{ID: 2, Name: "a", State: "ready"})
-	u.update(multisend.PeerProgress{ID: 2, State: "left"})
-	u.update(multisend.PeerProgress{ID: 3, Addr: "10.0.0.3", State: "joined"})
-	u.update(multisend.PeerProgress{ID: 3, Name: "b", State: "ready"})
-	u.finish(errors.New("Timed out waiting for receivers: 1/2 ready"))
-	got := out.String()
-	if !strings.Contains(got, "[2] a (10.0.0.2) rời phòng chờ\n") || !strings.Contains(got, "[3] b (10.0.0.3) sẵn sàng (1/2)\n") {
-		t.Errorf("unexpected lobby output:\n%s", got)
+	u.update(started(2, *now, multisend.RouteHub, 1000))
+	if !u.lineOpen {
+		t.Fatal("no progress line before the pause")
 	}
-	if strings.Contains(got, "bench:") || strings.Contains(got, "Tóm tắt") {
-		t.Errorf("summary printed for a session that never started:\n%s", got)
+	u.pause()
+	if u.lineOpen || !strings.HasSuffix(out.String(), "\r\x1b[K") {
+		t.Fatalf("pause did not clear the progress line: %q", out.String())
+	}
+	before := out.Len()
+	u.update(multisend.PeerProgress{ID: 3, Addr: "10.0.0.3", State: "joined"})
+	u.drawProgress() // a ticker tick
+	if out.Len() != before {
+		t.Fatalf("drew while paused: %q", out.String()[before:])
+	}
+	u.resume()
+	rest := out.String()[before:]
+	if !strings.HasPrefix(rest, "[3] 10.0.0.3 đã vào, đang xác thực\n") || !strings.Contains(rest, "\r\x1b[K[2] a hub 0% ") {
+		t.Fatalf("resume output: %q", rest)
 	}
 }
 
@@ -136,8 +275,9 @@ func TestSendUISpeedIgnoresBunchedReports(t *testing.T) {
 	u, _, now := fakeSendUI(1)
 	at := func(d time.Duration) { *now = now.Add(d) }
 	u.update(multisend.PeerProgress{ID: 2, Addr: "192.0.2.1", State: "joined"})
-	u.update(multisend.PeerProgress{ID: 2, Name: "slow", State: "ready"})
 	u.update(multisend.PeerProgress{State: "sending", Total: 1 << 30})
+	u.update(multisend.PeerProgress{ID: 2, Name: "slow", State: "ready"})
+	u.update(started(2, *now, multisend.RouteHub, 1<<30))
 
 	// The receiver writes 50 kB/s and reports every 500 ms, but every
 	// second pair of reports arrives 1 µs apart.
