@@ -281,3 +281,31 @@ func TestDirectCancelled(t *testing.T) {
 		t.Fatal("partials not kept")
 	}
 }
+
+// A sender's reject after "ready" (all slots taken) ends the run with the
+// reason, whether it arrives before or after the kick closes the link, and a
+// receiver with nothing on disk leaves no placeholder or sidecar behind.
+func TestRejectAfterReady(t *testing.T) {
+	for _, linkFirst := range []bool{false, true} {
+		c := runDirectCase(t, t.Context(), nil)
+		c.stream.expect(t, multiwire.ControlReady)
+		reject := multiwire.Control{Type: controlReject, Reason: "locked"}
+		if linkFirst {
+			c.stream.data <- dataResult{err: errors.New("EOF")}
+			time.Sleep(20 * time.Millisecond)
+			c.stream.ctrl <- reject
+		} else {
+			c.stream.ctrl <- reject
+		}
+		err := c.wait(t)
+		if err == nil || err.Error() != "session rejected: locked" {
+			t.Fatalf("linkFirst=%v: %v", linkFirst, err)
+		}
+		if c.stats.kept {
+			t.Fatalf("linkFirst=%v: a refused receiver must not offer to resume", linkFirst)
+		}
+		if entries, _ := os.ReadDir(c.dir); len(entries) != 0 {
+			t.Fatalf("linkFirst=%v: files left: %v", linkFirst, entries)
+		}
+	}
+}
