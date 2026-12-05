@@ -4,6 +4,10 @@
 # rounds in the same order without talking to each other: a receiver simply
 # retries the next round's code until the sender is there.
 
+# Ctrl+C stops the bench. Without this trap, a croc that catches Ctrl+C
+# exits like a failed transfer and the script goes on to the next round.
+trap 'exit 130' INT TERM
+
 : "${BENCH_ID:?set BENCH_ID (v3-send.sh prints it)}"
 : "${N:=3}" "${RUNS:=3}" "${CASES:=real A B C D}"
 if ! [[ $BENCH_ID =~ ^[a-z]{6,}$ ]]; then

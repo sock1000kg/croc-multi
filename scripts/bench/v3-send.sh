@@ -122,7 +122,7 @@ fi
 if [ -z "${RECV_IPS:-}" ]; then
 	echo "Waiting for $N receivers to check in..."
 	[ -f "$out/checkin.bin" ] || head -c 1M /dev/urandom >"$out/checkin.bin"
-	CROC_SECRET=$(code 0 0) timeout "$ROUND_TIMEOUT" \
+	CROC_SECRET=$(code 0 0) timeout --foreground "$ROUND_TIMEOUT" \
 		"$CROC" --ignore-stdin --relay "$RELAY" send --receivers "$N" --route hub "$out/checkin.bin" \
 		</dev/null 2>&1 | hide >"$out/checkin.log" || {
 		echo "check-in failed; see $out/checkin.log" >&2
@@ -155,7 +155,7 @@ fi
 
 trap '[ $shaped = no ] || vm off >/dev/null 2>&1 || true' EXIT
 current=""
-plan | while read -r i run c m; do
+while read -r i run c m; do
 	if [ "$c" != "$current" ] && [ $shaped = yes ]; then
 		vm "$c"
 		current=$c
@@ -171,10 +171,10 @@ plan | while read -r i run c m; do
 			order=$((order + 1))
 			ok=yes
 			if [ "$c" = real ]; then
-				env -u CROC_PASS CROC_SECRET="$(code "$i" "$slot")" timeout "$ROUND_TIMEOUT" \
+				env -u CROC_PASS CROC_SECRET="$(code "$i" "$slot")" timeout --foreground "$ROUND_TIMEOUT" \
 					"$CROC" --ignore-stdin send "$file" </dev/null 2>&1 | hide >>"$log" || ok=no
 			else
-				CROC_SECRET=$(code "$i" "$slot") timeout "$ROUND_TIMEOUT" \
+				CROC_SECRET=$(code "$i" "$slot") timeout --foreground "$ROUND_TIMEOUT" \
 					"$CROC" --ignore-stdin --relay "$RELAY" send --no-local --transport relay "$file" \
 					</dev/null 2>&1 | hide >>"$log" || ok=no
 			fi
@@ -187,7 +187,7 @@ plan | while read -r i run c m; do
 		[ "$c" != real ] || route=auto
 		# Each output line gets the time since t0, to time every receiver
 		# from the same start as the turns.
-		CROC_SECRET=$(code "$i" 0) timeout "$ROUND_TIMEOUT" \
+		CROC_SECRET=$(code "$i" 0) timeout --foreground "$ROUND_TIMEOUT" \
 			"$CROC" --ignore-stdin --relay "$RELAY" send --receivers "$N" --route "$route" "$file" \
 			</dev/null 2>&1 | hide | while IFS= read -r line; do
 			printf '%s %s\n' "$(since "$t0")" "$line"
@@ -216,7 +216,7 @@ PY
 		awk -F, -v i="$i" '$1 == i && $4 == "multi" {printf "   r%s: %ss %s %s %s (joined at %ss)\n", $5, $7, $8, $9, $10, $11}' "$csv"
 	fi
 	sleep "$GAP"
-done
+done < <(plan)
 
 python3 - "$csv" <<'PY'
 import csv, statistics, sys

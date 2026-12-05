@@ -61,7 +61,7 @@ if ((FROM_ROUND == 1)); then
 	echo "checked in; running the rounds"
 fi
 
-plan | while read -r i run c m; do
+while read -r i run c m; do
 	if [ "$m" = seq ]; then code=$(code "$i" "$slot"); else code=$(code "$i" 0); fi
 	dir=$work/round-$i
 	deadline=$((SECONDS + ROUND_TIMEOUT))
@@ -77,4 +77,4 @@ plan | while read -r i run c m; do
 	done
 	rm -rf "$dir"
 	echo "round $i (run $run, case $c, $m): $ok"
-done
+done < <(plan)
