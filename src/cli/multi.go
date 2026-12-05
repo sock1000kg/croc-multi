@@ -40,6 +40,11 @@ func multiSendFlags() []cli.Flag {
 			Name:  "approve",
 			Usage: "prompt to approve each receiver before file transfer",
 		},
+		&cli.StringFlag{
+			Name:  "route",
+			Value: multisend.RouteModeAuto,
+			Usage: "multi-send route: auto (move receivers to croc 1-1 when faster), hub (relay only) or direct (croc 1-1 for everyone)",
+		},
 	}
 }
 
@@ -76,6 +81,10 @@ func sendMulti(c *cli.Context) error {
 
 	receivers := c.Int("receivers")
 	approve := c.Bool("approve")
+	route := c.String("route")
+	if !multisend.ValidRouteMode(route) {
+		return fmt.Errorf("--route must be auto, hub or direct, got %q", route)
+	}
 	files := c.Args().Slice()
 
 	if c.String("text") != "" {
@@ -105,7 +114,7 @@ Or enable classic mode:      croc --classic
 
 	ui := newSendUI(receivers)
 	ui.startTicker()
-	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume})
+	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume, RouteMode: route, Debug: c.Bool("debug")})
 	uiErr := err
 	if c.Context.Err() != nil {
 		// Ctrl+C: Send may have returned the closed link's error first.
