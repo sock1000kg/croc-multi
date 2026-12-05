@@ -1,7 +1,7 @@
 # Phân công v2: đệm đĩa, nối lại, bỏ phòng chờ, chuyển sang croc 1-1
 
 Bốn người: **D, N, T, L**, giữ vùng thư mục như [`phan-cong.md`](phan-cong.md). Đọc cùng
-[`plan-v2.md`](plan-v2.md) (thiết kế, các quyết định D1–D25) và [`danh-doi.md`](danh-doi.md) (công thức,
+[`plan-v2.md`](plan-v2.md) (thiết kế, các quyết định D1–D26) và [`danh-doi.md`](danh-doi.md) (công thức,
 lý do).
 File này chia việc và chốt **cách cài đặt** để 4 người làm song song mà khi ghép không vỡ và code
 vẫn sạch. Chỗ nào file này và `plan-v2.md` khác nhau thì **file này đúng** (nó chi tiết hơn); sửa

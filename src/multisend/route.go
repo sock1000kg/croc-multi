@@ -8,6 +8,7 @@
 package multisend
 
 import (
+	"net/netip"
 	"time"
 )
 
@@ -71,6 +72,14 @@ func keepDirect(directRate, hubRateBefore float64) bool {
 	return directRate >= keepFactor*hubRateBefore
 }
 
+// keepLAN (D26) keeps a croc 1-1 child on the sender's network unless it is
+// clearly slower than the hub: 1.5 × its rate < hubRate (lanReference). Equal speed stays: going back costs a switch and
+// adds one more receiver to the hub's shared links, while the LAN costs the
+// others nothing. The margin is D23's, so "clearly" means the same both ways.
+func keepLAN(lanRate, hubRate float64) bool {
+	return lanRate*moveFactor >= hubRate
+}
+
 // rateSample is one cumulative byte count at a point in time.
 type rateSample struct {
 	at    time.Time
@@ -105,4 +114,29 @@ func (m *rateMeter) rate() (float64, bool) {
 		return 0, false
 	}
 	return float64(last.bytes-first.bytes) / span.Seconds(), true
+}
+
+// sameNetwork (D26) reports whether the sender and a receiver, by the public
+// addresses the relay saw, are probably behind one router: the same IPv4
+// address, or the same IPv6 /64. Loopback says nothing (a relay on this
+// machine sees everyone there).
+func sameNetwork(a, b string) bool {
+	x, err := netip.ParseAddr(a)
+	if err != nil {
+		return false
+	}
+	y, err := netip.ParseAddr(b)
+	if err != nil {
+		return false
+	}
+	x, y = x.Unmap(), y.Unmap()
+	if x.IsLoopback() || x.IsUnspecified() || x.Is4() != y.Is4() {
+		return false
+	}
+	if x.Is4() {
+		return x == y
+	}
+	px, _ := x.Prefix(64)
+	py, _ := y.Prefix(64)
+	return px == py
 }

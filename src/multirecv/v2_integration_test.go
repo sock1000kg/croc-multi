@@ -22,7 +22,9 @@ import (
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multirecv"
 	"github.com/schollz/croc/v11/src/multisend"
+	"github.com/schollz/croc/v11/src/multisession"
 	"github.com/schollz/croc/v11/src/multispool"
+	"github.com/schollz/croc/v11/src/multiwire"
 	"github.com/schollz/croc/v11/src/tcp"
 )
 
@@ -403,5 +405,26 @@ func TestV2SenderRestart(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(out, "big.bin"))
 	if err != nil || sha256.Sum256(got) != sha256.Sum256(data) {
 		t.Fatalf("file differs: %v", err)
+	}
+}
+
+// The sender learns its own public address from the relay handshake (D26
+// compares it with each receiver's): here, the loopback address it used.
+func TestDialPublicHost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("relay test")
+	}
+	relay := startMultiRelay(t, t.TempDir())
+	code, err := codephrase.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := multisession.Dial(t.Context(), relay, v2RelayPass, code, multiwire.RoleSender, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if got := l.PublicHost(); got != "127.0.0.1" {
+		t.Fatalf("PublicHost() = %q, want 127.0.0.1", got)
 	}
 }

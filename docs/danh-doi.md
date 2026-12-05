@@ -322,6 +322,20 @@ Quy tắc tự dừng gần $m^*$: mỗi lần một người rời hub, phần 
 bao giờ đúng, nên không ai chuyển thêm. Hệ số 1.5 làm quy tắc dừng sớm hơn $m^*$ một chút, để bù sai
 số đo và thời gian bắt tay.
 
+**Người nhận cùng mạng với người gửi (D26).** Quy tắc trên không thấy được LAN: $x$ là tốc độ tải lên
+relay, nên trong cùng một lớp học (mọi người sau một router) không ai được chuyển, dù croc 1-1 sẽ đi
+LAN nhanh hơn nhiều. Vì vậy người nhận mà relay thấy có cùng IP công cộng với người gửi được chuyển
+sang 1-1 ngay sau `ready`, không cần quy tắc trên. Người đó không tính vào $m$ và không làm đóng băng
+$x$ (LAN không dùng đường lên của người gửi). Sau 15 s, đưa về hub nếu croc con không đi LAN (ví dụ hai nhà
+dùng chung IP do CGNAT), hoặc nếu nó chậm rõ rệt so với hub: $1.5 \times r_{LAN} < r_{hub}$, với
+$r_{hub}$ là tốc độ hub cao nhất của những người cùng mạng đã quay về hub (hoặc $x$ nếu chưa ai về).
+Mỗi lần chỉ người chậm nhất quay về, người tiếp theo ít nhất 15 s sau: các con LAN dùng chung một
+mạng, một người rời đi thì những người còn lại nhanh lên, và tốc độ hub của người vừa về là số đo
+thật để so lần sau. Cho cả lớp về cùng lúc thì hub phải chia cho cả lớp, trong khi mỗi người lại
+được so với tốc độ chỉ đúng cho một người. Bằng tốc độ thì ở lại:
+quay về tốn thời gian chuyển và thêm một người vào đường chung của hub, còn LAN không làm chậm ai.
+Trường hợp nó bắt được là Wi-Fi đông: mỗi bản LAN đi qua sóng hai lần ($2n s$), hub chỉ $(n+1)s$.
+
 **Đo $x$.** Không có phòng chờ nên người gửi đẩy file lên hub ngay khi mở phòng, trước khi ai vào.
 Đệm đĩa không chờ người nhận, nên tốc độ hub nhận vào trong những giây đầu chính là $x$ (trừ khi
 đường vào của relay còn hẹp hơn). Người gửi lấy $x$ từ STATS khi chưa có luồng 1-1 nào, và giữ nguyên

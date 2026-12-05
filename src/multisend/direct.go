@@ -64,10 +64,19 @@ func (s *sendCoordinator) childCode() (string, error) {
 	return codephrase.Generate()
 }
 
+// Kinds of move to croc 1-1.
+type moveKind int
+
+const (
+	moveFixed moveKind = iota // --route direct, or a slot already on 1-1 that reconnected: no check
+	moveRate                  // D23: keepDirect compares rates after checkAfter (D25)
+	moveLAN                   // D26: same public IP as the sender; back to the hub unless it took the LAN
+)
+
 // moveDirect moves sl to croc 1-1: STOP its hub stream, start the croc child
 // first (D22: a croc receiver without a sender gives up after ~5 s), then
-// tell the receiver the secret. check runs keepDirect after checkAfter (D25).
-func (s *sendCoordinator) moveDirect(sl *slot, check bool) error {
+// tell the receiver the secret.
+func (s *sendCoordinator) moveDirect(sl *slot, kind moveKind) error {
 	secret, err := s.childCode()
 	if err != nil {
 		return err
@@ -97,14 +106,19 @@ func (s *sendCoordinator) moveDirect(sl *slot, check bool) error {
 	if err = s.sendControl(sl.member, multiwire.Control{Type: multiwire.ControlDirect, Secret: secret}); err != nil {
 		return err
 	}
-	if sl.route != RouteDirect {
-		s.direct++
+	if kind == moveLAN {
+		sl.sameNet, sl.lanTried = true, true
+		sl.lanCheckAt = time.Now().Add(checkAfter)
+	} else if !sl.sameNet {
+		if sl.route != RouteDirect {
+			s.direct++
+		}
+		s.xFrozen = true // D24: after the first child the hub only gets part of x
 	}
 	sl.route, sl.moved, sl.path = RouteDirect, true, ""
 	sl.directMeter = rateMeter{}
 	sl.bytesAtMove = sl.bytes
-	s.xFrozen = true // D24: after the first child the hub only gets part of x
-	if check {
+	if kind == moveRate {
 		rate, _ := sl.hubMeter.rate()
 		sl.hubRateBefore = rate
 		s.checking, s.checkAt = sl, time.Now().Add(checkAfter)
@@ -152,7 +166,12 @@ func (s *sendCoordinator) backToHub(id uint16, sl *slot, msg multiwire.Control) 
 	}
 	sl.stopChild()
 	sl.route = RouteHub
-	s.direct--
+	if sl.sameNet {
+		// The LAN guess was wrong (D26): D23 may still move it later.
+		sl.sameNet, sl.moved, sl.lanCheckAt = false, false, time.Time{}
+	} else {
+		s.direct--
+	}
 	if s.checking == sl {
 		s.checking = nil
 	}
@@ -184,8 +203,83 @@ func (s *sendCoordinator) onStats(st multiwire.Stats, now time.Time) {
 	}
 }
 
-// tick runs the D25 check that is due and, every decideEvery, D23.
+// checkLAN runs the D26 checks that are due. A child that did not stay local
+// ("lan", or "direct": a hairpin through the shared router) was a wrong
+// guess and goes back at once. Among local children clearly slower than the
+// hub, only the slowest goes back, and the next one no sooner than
+// checkAfter later: the LAN children share one link, so one leaving speeds
+// up the rest, and its hub rate becomes the reference for the next check.
+// Returning them all at once would put the whole class on the hub, each
+// judged against a rate meant for one receiver.
+func (s *sendCoordinator) checkLAN(now time.Time) error {
+	var slowest *slot
+	var slowestRate float64
+	var waiting []*slot
+	for _, sl := range s.slots {
+		if sl.lanCheckAt.IsZero() || now.Before(sl.lanCheckAt) {
+			continue
+		}
+		sl.lanCheckAt = time.Time{}
+		if sl.route != RouteDirect || sl.done {
+			continue
+		}
+		if sl.path != "lan" && sl.path != "direct" {
+			if err := s.moveBack(sl); err != nil {
+				return err
+			}
+			continue
+		}
+		rate, ok := sl.directMeter.rate()
+		if !ok || keepLAN(rate, s.lanReference()) {
+			continue // kept for good
+		}
+		waiting = append(waiting, sl)
+		if slowest == nil || rate < slowestRate {
+			slowest, slowestRate = sl, rate
+		}
+	}
+	returned := false
+	if slowest != nil && !now.Before(s.nextLANReturn) {
+		slowest.lanBack = true
+		s.nextLANReturn = now.Add(checkAfter)
+		if err := s.moveBack(slowest); err != nil {
+			return err
+		}
+		returned = true
+	}
+	for _, sl := range waiting {
+		if !(returned && sl == slowest) {
+			sl.lanCheckAt = s.nextLANReturn // checked again once the last return settles
+		}
+	}
+	return nil
+}
+
+// lanReference (D26) is what a receiver on the sender's network could get
+// from the hub: the best hub rate among receivers that came back from the
+// LAN (they share the same links), or x before any has. Receivers on other
+// networks say nothing about the sender's network.
+func (s *sendCoordinator) lanReference() float64 {
+	best := 0.0
+	for _, sl := range s.members {
+		if sl.route != RouteHub || sl.done || !sl.lanBack {
+			continue
+		}
+		if r, ok := sl.hubMeter.rate(); ok && r > best {
+			best = r
+		}
+	}
+	if best == 0 {
+		return s.x
+	}
+	return best
+}
+
+// tick runs the D25 and D26 checks that are due and, every decideEvery, D23.
 func (s *sendCoordinator) tick(now time.Time) error {
+	if err := s.checkLAN(now); err != nil {
+		return err
+	}
 	if sl := s.checking; sl != nil && !now.Before(s.checkAt) {
 		s.checking = nil
 		rate, _ := sl.directMeter.rate()
@@ -211,7 +305,7 @@ func (s *sendCoordinator) tick(now time.Time) error {
 		peers = append(peers, HubPeer{ID: id, Rate: rate, Remaining: s.session.TotalSize - sl.bytes})
 	}
 	if id, ok := pickMove(peers, s.x, s.direct, s.uploaded); ok {
-		return s.moveDirect(s.members[id], true)
+		return s.moveDirect(s.members[id], moveRate)
 	}
 	return nil
 }

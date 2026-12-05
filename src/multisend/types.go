@@ -27,6 +27,8 @@ type SendOptions struct {
 	DirectCode func(context.Context) (string, error)
 
 	direct directPlan // set by Send (D21); sendSession tests set it directly
+	// publicHost is the sender's IP as the relay saw it (D26); tests set it.
+	publicHost string
 }
 
 // PeerProgress is one event for the CLI's progress display, reported through
