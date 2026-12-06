@@ -879,9 +879,15 @@ func (c *Client) resetForReconnectAttempt(attempt int) error {
 	return nil
 }
 
+// peerTimeout is reconnectPeerTimeout, unless a test sets the override or
+// CROC_RECONNECT_PEER_TIMEOUT (a Go duration; undocumented, for tests and
+// benches that run croc as a separate process).
 func (c *Client) peerTimeout() time.Duration {
 	if c.reconnectPeerTimeoutOverride > 0 {
 		return c.reconnectPeerTimeoutOverride
+	}
+	if d, err := time.ParseDuration(os.Getenv("CROC_RECONNECT_PEER_TIMEOUT")); err == nil && d > 0 {
+		return d
 	}
 	return reconnectPeerTimeout
 }
