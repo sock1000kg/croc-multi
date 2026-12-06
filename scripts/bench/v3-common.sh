@@ -123,9 +123,11 @@ turns() {
 debug=()
 if [ "${CROC_DEBUG:-}" = 1 ]; then debug=(--debug); fi
 
-# show copies croc's output to the log and, every SHOW_EVERY seconds [10],
-# prints croc's latest status line to the terminal, or how long croc has been
-# silent: a slow transfer then looks slow, and a stalled one stalled.
+# show copies croc's output to the log, each line starting with the time
+# ([HH:MM:SS]; progress redrawn with \r stays on its line), and, every
+# SHOW_EVERY seconds [10], prints croc's latest status line to the terminal,
+# or how long croc has been silent: a slow transfer then looks slow, and a
+# stalled one stalled.
 show() {
 	if ! command -v perl >/dev/null; then
 		cat
@@ -133,16 +135,28 @@ show() {
 	fi
 	perl -e '
 		use IO::Select;
+		use POSIX qw(strftime);
 		$| = 1;
 		my $every = $ARGV[0];
 		my $sel = IO::Select->new(\*STDIN);
 		my ($t0, $cur, $buf) = (time, "", "");
 		my ($last, $seen) = ($t0, $t0);
+		my $bol = 1;
 		while (1) {
 			if ($sel->can_read(1)) {
 				my $n = sysread STDIN, $buf, 65536;
 				last unless $n;
-				print $buf;
+				for my $piece (split /(\n)/, $buf) {
+					next if $piece eq "";
+					if ($piece eq "\n") {
+						print "\n";
+						$bol = 1;
+						next;
+					}
+					print strftime("[%H:%M:%S] ", localtime) if $bol;
+					print $piece;
+					$bol = 0;
+				}
 				$seen = time;
 				for (split /[\r\n]+/, $buf) { $cur = $_ if /\S/ && !/^\[debug\]/ }
 			}
@@ -156,10 +170,28 @@ show() {
 	' "${SHOW_EVERY:-10}"
 }
 
-# hide removes the relay password from croc output before it is saved.
+# hide removes the relay password from croc output before it is saved. It
+# passes output on at once, up to the last \r or \n: croc's progress bar ends
+# its lines with \r, so a line-based filter would hold a whole transfer back
+# and the log would look silent while data moves. Only a tail that could be
+# the start of the password waits for more (a password has no \r or \n).
 hide() {
 	if command -v perl >/dev/null; then
-		perl -pe 'BEGIN { $| = 1 } s/\Q$ENV{CROC_PASS}\E/****/g if length $ENV{CROC_PASS}'
+		perl -e '
+			$| = 1;
+			my $p = $ENV{CROC_PASS} // "";
+			my $keep = length($p) > 1 ? length($p) - 1 : 0;
+			my $buf = "";
+			while (sysread(STDIN, my $chunk, 65536)) {
+				$buf .= $chunk;
+				$buf =~ s/\Q$p\E/****/g if length $p;
+				my ($r, $n) = (rindex($buf, "\r"), rindex($buf, "\n"));
+				my $upto = 1 + ($r > $n ? $r : $n);
+				$upto = length($buf) - $keep if length($buf) - $keep > $upto;
+				print substr($buf, 0, $upto, "") if $upto > 0;
+			}
+			print $buf;
+		'
 	else
 		grep -v -F -- "${CROC_PASS:-}"
 	fi

@@ -68,7 +68,9 @@ size_mb() {
 	echo $((mb > floor ? mb : floor))
 }
 CROC=$(realpath "${CROC:-./croc}")
-if ! "$CROC" send --help 2>&1 | grep -q -- '--route'; then
+# grep reads all of the help: with -q it would stop at the first match and
+# croc, killed by SIGPIPE, would fail the pipeline (pipefail).
+if ! "$CROC" send --help 2>&1 | grep -- '--route' >/dev/null; then
 	echo "$CROC is too old (no --route): build it from this commit with: go build -o croc ." >&2
 	exit 1
 fi
@@ -106,7 +108,16 @@ fi
 if [ $x_shape = yes ]; then
 	limit_start "the sender's upload (cases A and S)"
 fi
-trap '[ $vm_shape = no ] || vm off >/dev/null 2>&1 || true; limit_stop' EXIT
+# stop_children ends the croc sends and guards still running in the
+# background (par turns, unstick): a background job ignores Ctrl+C, so it
+# would otherwise go on sending into the next bench.
+stop_children() {
+	local j
+	j=$(jobs -p)
+	[ -z "$j" ] || kill $j 2>/dev/null || true
+	[ -z "${out:-}" ] || pkill -f -- "(croc|v3-guard\.py) .*$out/" 2>/dev/null || true
+}
+trap 'stop_children; [ $vm_shape = no ] || vm off >/dev/null 2>&1 || true; limit_stop' EXIT
 
 out=$PWD/bench-v3-$BENCH_ID
 mkdir -p "$out"
@@ -316,5 +327,8 @@ while read -r i run c m; do
 	esac
 	sleep "$GAP"
 done < <(plan)
+
+# An unstick still running moves its receiver on to the end; let it finish.
+wait
 
 python3 "$here/v3-summary.py" "$out"

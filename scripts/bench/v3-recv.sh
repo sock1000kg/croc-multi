@@ -7,20 +7,24 @@
 #
 # A round is retried until the sender is there (or ROUND_TIMEOUT seconds),
 # so receivers can start in any order. Files are deleted after each round.
+# A croc 1-1 receive that goes silent for RECV_STALL_S [180] after its
+# transfer began is stopped and tried again (watch_stall).
 # Receivers limit nothing, so Git Bash on Windows works.
 set -uo pipefail
 slot=${1:?usage: v3-recv.sh SLOT (1..N)}
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=v3-common.sh
 . "$here/v3-common.sh"
-: "${RELAY:?set RELAY}" "${CROC_PASS:?set CROC_PASS}" "${ROUND_TIMEOUT:=1800}"
+: "${RELAY:?set RELAY}" "${CROC_PASS:?set CROC_PASS}" "${ROUND_TIMEOUT:=1800}" "${RECV_STALL_S:=180}"
 if ! ((slot >= 1 && slot <= N)); then
 	echo "SLOT must be 1..$N" >&2
 	exit 2
 fi
 CROC=${CROC:-./croc}
 [ -x "$CROC" ] || [ ! -x ./croc.exe ] || CROC=./croc.exe
-if ! "$CROC" send --help 2>&1 | grep -q -- '--route'; then
+# grep reads all of the help: with -q it would stop at the first match and
+# croc, killed by SIGPIPE, would fail the pipeline (pipefail).
+if ! "$CROC" send --help 2>&1 | grep -- '--route' >/dev/null; then
 	echo "$CROC is too old (no --route): build it from this commit with: go build -o croc ." >&2
 	exit 1
 fi
@@ -37,8 +41,44 @@ receive() {
 	else
 		# croc 1-1 as people run it: croc's public relays, whose password is
 		# not ours.
-		env -u CROC_PASS CROC_SECRET="$4" "$CROC" ${debug[@]+"${debug[@]}"} --yes --ignore-stdin --out "$dir"
+		env -u CROC_PASS CROC_SECRET="$4" "$CROC" ${debug[@]+"${debug[@]}"} --yes --ignore-stdin --out "$dir" &
+		local pid=$! watch rc=0
+		watch_stall "$pid" "$dir" &
+		watch=$!
+		wait "$pid" || rc=$?
+		kill "$watch" 2>/dev/null
+		wait "$watch" 2>/dev/null
+		if [ -f "$dir.stalled" ]; then
+			rm -f "$dir.stalled"
+			echo "bench: no output for ${RECV_STALL_S}s after the transfer began; trying this round's code again"
+			return 1
+		fi
+		return "$rc"
 	fi
+}
+
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
+# watch_stall PID DIR stops a croc 1-1 receive that printed nothing for
+# RECV_STALL_S seconds [180] once its transfer began. croc's receiver waits
+# for a sender that vanished mid-transfer forever ("Retrying securely..."),
+# so without this a turn the sender ended would hold the receiver until
+# ROUND_TIMEOUT. The receive is then tried again on the same code, where the
+# sender's unstick transfer (v3-send.sh) moves it on in step. Waiting for the
+# sender to start prints nothing either, so that is not timed.
+watch_stall() {
+	local pid=$1 dir=$2 off
+	off=$(wc -c <"$log")
+	while kill -0 "$pid" 2>/dev/null; do
+		sleep 5
+		# grep reads to the end: no early exit to fail the pipeline.
+		tail -c +"$((off + 1))" "$log" | grep -e 'Receiving (' -e 'Retrying securely' >/dev/null || continue
+		if (($(date +%s) - $(mtime "$log") > RECV_STALL_S)); then
+			: >"$dir.stalled"
+			kill "$pid" 2>/dev/null
+			return
+		fi
+	done
 }
 
 # Check-in: a tiny multi-send through the hub. It tells the sender this
@@ -76,7 +116,7 @@ while read -r i run c m; do
 			ok=done
 			break
 		fi
-		sleep 1 # no sender yet (croc 1-1 gives up after 5 s; multi-send after ~25 s)
+		sleep 1 # no sender yet (croc 1-1 gives up after 5 s; multi-send after ~25 s), or a stalled receive
 	done
 	rm -rf "$dir"
 	echo "round $i (run $run, case $c, $m): $ok"
