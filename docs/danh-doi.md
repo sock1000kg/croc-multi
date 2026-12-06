@@ -192,3 +192,77 @@ việc chia đường; bench hiện tại đo cả hai.
   người gửi thoát thì dữ liệu trên đĩa relay bị xóa ngay.
 - Người nhận đi croc 1-1 thấy IP của người gửi; đường hub thì không.
 - Mỗi lần chuyển đường tốn vài giây, và quy tắc phải thử mới biết croc 1-1 có nhanh hơn không.
+
+## 7. Kết quả bench V3 (2026-12-06, `benchhai`)
+
+$n = 3$, 3 lượt (`RUNS=3`, 48 vòng), relay nhóm `4.194.10.64` (Azure B1s, Southeast Asia). Giới hạn:
+$x$ = 12 trong A; $y$ = 30 trong B và S; $x$ = 45 trong S (`SPLIT_X_MBIT=45`, thấp hơn mặc định 60 để
+người nhận chậm nhất không thành chỗ nghẽn). File: `real` 130 MiB, A 57 MiB, B và S 143 MiB.
+
+Người nhận (tải xuống từ relay, `iperf3 -R` trước bench):
+
+| Người nhận | Máy | Tải xuống (Mbit/s) |
+|---|---|---|
+| r1 | VM Azure B1s, Japan East (không phải máy người dùng; mạng Azure nên rất nhanh) | 379 |
+| r2 | `my-server` | 69.4 |
+| r3 | máy Linux (thuandd) | 170 |
+
+Thời gian cả nhóm (người cuối xong) và thời gian chờ trung bình, trung vị các lượt, giây:
+
+| Trường hợp | Cách gửi | Lượt | Cả nhóm | Chờ trung bình |
+|---|---|---|---|---|
+| real | croc 1-1 lần lượt | 3 | 53.7 | 39.1 |
+| real | croc 1-1 song song | 3 | 30.6 | 21.9 |
+| real | hub | 3 | 36.8 | 18.7 |
+| real | auto | 3 | 33.8 | 17.7 |
+| A | croc 1-1 lần lượt | 2 | 141.7 | 94.5 |
+| A | croc 1-1 song song | 2 | 130.6 | 129.2 |
+| A | hub | 2 | 42.5 | 42.5 |
+| A | auto | 2 | 42.6 | 42.5 |
+| B | croc 1-1 lần lượt | 3 | 59.7 | 36.4 |
+| B | croc 1-1 song song | 2 | 26.6 | 20.6 |
+| B | hub | 3 | 133.6 | 113.7 |
+| B | auto | 3 | 62.5 | 51.9 |
+| S | croc 1-1 lần lượt | 3 | 111.7 | 73.8 |
+| S | croc 1-1 song song | 3 | 96.6 | 80.6 |
+| S | hub | 3 | 132.9 | 111.6 |
+| S | auto | 3 | 82.4 | 73.1 |
+
+auto so với các cách khác (cả nhóm):
+
+| Trường hợp | so với croc 1-1 lần lượt | so với croc 1-1 song song | so với hub | auto kết thúc ở đâu (9 lần nhận) |
+|---|---|---|---|---|
+| real | nhanh hơn 1.6 lần | chậm hơn 1.1 lần | nhanh hơn 1.1 lần | hub 8, croc 1-1 đi thẳng 1 |
+| A | nhanh hơn 3.3 lần | nhanh hơn 3.1 lần | bằng | hub 8 (r1 vắng ở lượt 2) |
+| B | bằng | chậm hơn 2.4 lần | nhanh hơn 2.1 lần | croc 1-1 qua relay 3, đi thẳng 3, hub 3 |
+| S | nhanh hơn 1.4 lần | nhanh hơn 1.2 lần | nhanh hơn 1.6 lần | hub 5, croc 1-1 qua relay 2, đi thẳng 2 |
+
+So với dự đoán ở mục 3 và 5:
+
+- **A**: đúng như mô hình. Hub và auto mất $\dfrac{s}{x} = \dfrac{478}{12} \approx 40$ s (đo 42.5), croc 1-1
+  mất khoảng $\dfrac{n s}{x} = 120$ s (đo 131–142). auto không chuyển ai, nên bằng hub.
+- **B**: hub mất $\dfrac{n s}{y} = \dfrac{3 \cdot 1199}{30} \approx 120$ s (đo 133.6). auto lấy lại hơn nửa
+  (62.5 s, nhanh gấp 2.1 lần hub), nhưng vẫn chậm gấp 2.4 lần croc 1-1 song song. Người nhận hôm nay
+  nhanh, nên croc 1-1 song song chỉ mất 26.6 s; auto đo ở 10 s rồi chuyển từng người cách nhau 15 s, và
+  người cuối ở lại hub (3 trong 9 lần nhận) vì khi tới lượt chỉ còn dưới 30 s. Thời gian chuyển dần là
+  phần thua, đúng như dòng "y là chỗ nghẽn" trong bảng tóm tắt ở mục 4.
+- **S**: auto nhanh nhất (82.4 s), hơn cả croc 1-1 song song (96.6 s): hub và croc 1-1 được dùng cùng
+  lúc. Mức lý tưởng ở mục 3.2 là $\dfrac{(n+1) s}{x + y} = \dfrac{4 \cdot 1199}{75} \approx 64$ s tới
+  $\dfrac{n s}{x + y} \approx 48$ s; phần chênh là hệ số 1.5 và 15 s giữa các lần chuyển.
+- **real** (không giới hạn): croc 1-1 song song nhanh nhất cho cả nhóm (30.6 s), auto sau 10 % (33.8 s)
+  nhưng có thời gian chờ trung bình thấp nhất (17.7 s): người nhanh xong sớm ở hub. croc 1-1 lần lượt
+  chậm nhất (53.7 s), vì người sau chờ người trước.
+
+Về độ tin cậy:
+
+- A (cả 4 cách) và croc 1-1 song song của B chỉ có 2 lượt hợp lệ. Ở vòng 21 (lượt 2, A, song song) bench
+  dừng nhầm lượt của r1 khi nó đang chạy bình thường (98 %): bộ lọc log giữ thanh tiến độ của croc (dòng
+  kết thúc bằng `\r`) tới cuối, nên `v3-guard.py` tưởng nó đứng yên quá 120 s. croc của r1 sau đó chờ
+  người gửi quay lại mãi, nên r1 vắng vòng 22–25. Đã sửa `v3-guard.py` giữa chừng (từ vòng 26): giờ nó
+  xem croc có còn chuyển dữ liệu không, không xem log.
+- Vòng 26 (B, hub): r1 vào trễ 56.2 s (vừa được khởi động lại); tính từ lúc vào, cộng 3.0 s như những
+  người khác: 67.45 s thay cho 120.61 s.
+- r1 là VM trên mạng Azure, nhanh hơn người dùng thật nhiều. Trong `real` và B, nó làm croc 1-1 song
+  song và người nhanh trông tốt hơn thực tế; người chậm nhất (r2, 69.4 Mbit/s) quyết định thời gian cả
+  nhóm.
+- Số liệu gốc: `bench-v3-benchhai/results.csv`; bảng trên là `scripts/bench/v3-summary.py bench-v3-benchhai`.
