@@ -266,3 +266,34 @@ Về độ tin cậy:
   song và người nhanh trông tốt hơn thực tế; người chậm nhất (r2, 69.4 Mbit/s) quyết định thời gian cả
   nhóm.
 - Số liệu gốc: `bench-v3-benchhai/results.csv`; bảng trên là `scripts/bench/v3-summary.py bench-v3-benchhai`.
+
+## 8. Kết luận
+
+Không có cách gửi nào nhanh nhất trong mọi trường hợp: cách nhanh nhất tùy chỗ nghẽn (mục 4), và bench
+ở mục 7 khớp với mô hình đó. Theo từng tình huống người dùng gặp:
+
+| Tình huống | Nên dùng | Vì sao (số đo ở mục 7, $n = 3$) |
+|---|---|---|
+| Người gửi có đường lên yếu (mạng nhà, 4G) và gửi cho nhiều người | multi-send (`auto` hay `hub`) | Người gửi chỉ tải lên 1 bản thay vì $n$ bản. A: nhanh gấp 3.1–3.3 lần croc 1-1; lợi thế tăng theo số người nhận. |
+| Đường lên người gửi và relay nhóm cùng cỡ | multi-send `auto` | Dùng cả hub lẫn croc 1-1 cùng lúc, nên cộng được cả hai đường. S: nhanh nhất, gấp 1.2 lần croc 1-1 song song và 1.6 lần hub. |
+| Relay nhóm yếu, người gửi mạnh, ít người nhận và họ đều nhanh | croc 1-1 song song | Không đi qua relay nhóm. B: 26.6 s, so với 62.5 s của `auto` (chuyển dần từng người tốn thời gian) và 133.6 s của hub. |
+| Mạng bình thường, người nhận khác nhau | multi-send `auto` | Cả nhóm chỉ chậm hơn croc 1-1 song song 10 % (`real`: 33.8 so với 30.6 s), nhưng thời gian chờ trung bình thấp nhất (17.7 s), vì người nhanh xong sớm. |
+| Người nhận cùng mạng LAN với người gửi | multi-send `auto` | Chuyển ngay sang croc 1-1 qua LAN (D26). Chưa đo trong bench này; theo mô hình ở mục 4. |
+| Không muốn người nhận thấy IP của người gửi | multi-send `hub` (`--route hub`) | Chỉ đường hub giấu IP của người gửi (mục 6); chậm hơn `auto` khi relay là chỗ nghẽn. |
+| Một người nhận | croc 1-1 | multi-send không có gì để chia sẻ. |
+
+Không nên gửi croc 1-1 lần lượt cho từng người: nó chậm nhất hoặc gần chậm nhất ở mọi trường hợp đã đo
+(`real` 53.7 s, A 141.7 s, S 111.7 s), vì người sau phải chờ người trước.
+
+**Mặc định nên là `auto`.** Trong bench, `auto` nhanh nhất hoặc gần nhất ở A, S và `real`, và ở trường hợp
+xấu nhất (B) vẫn nhanh gấp 2.1 lần hub. Ngoài tốc độ, multi-send còn cho một mã cho cả nhóm, danh sách
+duyệt người nhận và báo cáo cuối ai đã nhận đủ, điều mà chạy nhiều lượt croc 1-1 không có.
+
+Giới hạn của kết luận này:
+
+- Bench chỉ có 3 người nhận. Lợi thế của multi-send ở A và S tăng khi đông người hơn (mục 3.2), còn
+  phần thua của `auto` ở B (chuyển từng người cách nhau 15 s) cũng dài thêm.
+- Một người nhận là VM Azure, nhanh hơn người dùng thật; người dùng thật làm croc 1-1 song song chậm
+  đi, nhất là khi có người chậm (trường hợp D).
+- Chỗ `auto` còn cải thiện được: chuyển nhiều người cùng lúc khi relay rõ ràng là chỗ nghẽn, để gần
+  croc 1-1 song song hơn ở B.
