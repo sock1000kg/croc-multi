@@ -77,7 +77,11 @@ const (
 	ReconnectVersion                   = 1
 	maxReconnectAttempts               = 10
 	reconnectCandidateHandshakeTimeout = 2 * time.Second
-	maxDecompressedChunkSize           = models.TCP_BUFFER_SIZE/2 + 8
+	// reconnectPeerTimeout bounds how long a reconnect attempt waits for
+	// the peer to come back. Without it a receiver whose sender vanished
+	// mid-transfer (killed, machine off) waits in the relay room forever.
+	reconnectPeerTimeout     = 2 * time.Minute
+	maxDecompressedChunkSize = models.TCP_BUFFER_SIZE/2 + 8
 )
 
 func init() {
@@ -325,8 +329,16 @@ type Client struct {
 	stagedRelayDelayOverride time.Duration
 	stagedSelectionOverride  time.Duration
 	senderRouteWaitOverride  time.Duration
-	localIPLookup            func() ([]string, error)
-	relayDataOpen            func(*transferAttemptState, []int, bool) error
+	// reconnectPeerTimeoutOverride replaces reconnectPeerTimeout (tests).
+	reconnectPeerTimeoutOverride time.Duration
+	// reconnectPeerSeen is set when PAKE with the peer completes; a
+	// reconnect attempt that gets none within the timeout gives up.
+	reconnectPeerSeen atomic.Bool
+	// reconnectCtx is the running reconnect attempt's context: the peer
+	// timeout cancels it to stop a relay connect that waits for the peer.
+	reconnectCtx  context.Context
+	localIPLookup func() ([]string, error)
+	relayDataOpen func(*transferAttemptState, []int, bool) error
 
 	// ctx.go for graceful shutdown
 	*stop
@@ -844,11 +856,59 @@ func (c *Client) resetForReconnectAttempt(attempt int) error {
 	return nil
 }
 
+func (c *Client) peerTimeout() time.Duration {
+	if c.reconnectPeerTimeoutOverride > 0 {
+		return c.reconnectPeerTimeoutOverride
+	}
+	return reconnectPeerTimeout
+}
+
+// reconnectContext is the context a relay reconnect runs under.
+func (c *Client) reconnectContext() context.Context {
+	if c.reconnectCtx != nil {
+		return c.reconnectCtx
+	}
+	return c.clientContext()
+}
+
+// watchPeerReturn gives a reconnect attempt peerTimeout to complete PAKE
+// with the peer (frames from the relay alone do not count). If it does
+// not, it cancels the attempt's relay connect and closes its connections,
+// which ends the attempt, and reports it through expired. stop ends the
+// watch.
+func (c *Client) watchPeerReturn() (expired *atomic.Bool, stop func()) {
+	expired = new(atomic.Bool)
+	c.reconnectPeerSeen.Store(false)
+	ctx, cancel := context.WithCancel(c.clientContext())
+	c.reconnectCtx = ctx
+	timer := time.AfterFunc(c.peerTimeout(), func() {
+		if c.reconnectPeerSeen.Load() {
+			log.Debugf("reconnect: peer came back within %s", c.peerTimeout())
+			return
+		}
+		log.Debugf("reconnect: peer not back within %s, ending the attempt", c.peerTimeout())
+		expired.Store(true)
+		cancel()
+		for _, conn := range c.connectionsSnapshot() {
+			if conn != nil {
+				conn.Close()
+			}
+		}
+	})
+	return expired, func() {
+		timer.Stop()
+		cancel()
+		c.reconnectCtx = nil
+	}
+}
+
 func (c *Client) transferWithReconnect(connectAttempt func(attempt int) error) error {
 	defer c.clearIncomingFileManifest()
 	var lastErr error
 	var lastDisconnectErr error
 	for attempt := 0; attempt <= maxReconnectAttempts; attempt++ {
+		peerGone := new(atomic.Bool)
+		stopWatch := func() {}
 		if attempt > 0 {
 			delay := reconnectBackoff(attempt)
 			log.Debugf("reconnect attempt %d after %s", attempt, delay)
@@ -862,14 +922,29 @@ func (c *Client) transferWithReconnect(connectAttempt func(attempt int) error) e
 			if err := c.resetForReconnectAttempt(attempt); err != nil {
 				return err
 			}
+			peerGone, stopWatch = c.watchPeerReturn()
 		}
-		if err := connectAttempt(attempt); err != nil {
+		err := connectAttempt(attempt)
+		if err == nil {
+			lastErr = c.transfer()
+		}
+		stopWatch()
+		if peerGone.Load() && lastErr == nil && err == nil {
+			// The peer came back just as the wait expired: done.
+			return nil
+		}
+		if peerGone.Load() {
+			other := "sender"
+			if c.Options.IsSender {
+				other = "receiver"
+			}
+			return transferDisconnectError{err: fmt.Errorf("the %s did not come back within %s; run the same command again to resume the transfer", other, c.peerTimeout())}
+		}
+		if err != nil {
 			if attempt > 0 && lastDisconnectErr != nil {
 				return fmt.Errorf("%w (reconnect attempt %d failed: %v)", lastDisconnectErr, attempt, err)
 			}
 			lastErr = err
-		} else {
-			lastErr = c.transfer()
 		}
 		if lastErr == nil {
 			return nil
@@ -1770,7 +1845,8 @@ func (c *Client) reconnectRelayAttempt(handshake func(*comm.Comm) error) error {
 	}
 	var reconnectErrors []string
 	for _, address := range candidates {
-		conn, banner, ipaddr, capability, err := tcp.ConnectToTCPServerControlContext(c.stop.ctx, address, c.Options.RelayPassword, room)
+		ctx := c.reconnectContext()
+		conn, banner, ipaddr, capability, err := tcp.ConnectToTCPServerControlContext(ctx, address, c.Options.RelayPassword, room)
 		if err != nil {
 			reconnectErrors = append(reconnectErrors, fmt.Sprintf("%s: %v", address, err))
 			continue
@@ -1783,8 +1859,8 @@ func (c *Client) reconnectRelayAttempt(handshake func(*comm.Comm) error) error {
 		case err = <-errc:
 		case <-time.After(reconnectCandidateHandshakeTimeout):
 			err = fmt.Errorf("timed out waiting for reconnect handshake")
-		case <-c.stop.ctx.Done():
-			err = c.stop.ctx.Err()
+		case <-ctx.Done():
+			err = ctx.Err()
 		}
 		if err != nil {
 			conn.Close()
@@ -2956,6 +3032,8 @@ func (c *Client) processMessagePakeConfirm(m message.Message, attempt *transferA
 		return pakeHandshakeError{err: fmt.Errorf("sender PAKE confirmation failed")}
 	}
 
+	// The peer itself is back: the relay alone cannot complete PAKE.
+	c.reconnectPeerSeen.Store(true)
 	c.Key = append([]byte(nil), c.pakeKeys.EncryptionKey...)
 	dataAEAD, err := crypt.NewAESGCM(c.Key)
 	if err != nil {
