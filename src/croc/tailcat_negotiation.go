@@ -391,10 +391,10 @@ func (c *Client) closeTailcatBundle() {
 }
 
 func (c *Client) activateTailcatSender(attempt *transferAttemptState) error {
-	setupCtx, cancel, deadline := attempt.beginTailcatSetup(c.stop.ctx)
+	setupCtx, cancel, deadline := attempt.beginTailcatSetup(c.attemptContext(attempt))
 	decisionDeadline := deadline.Add(-2 * time.Second)
 	listenResult := make(chan tailcatListenResult)
-	go func() {
+	attempt.goSetup(func() {
 		listener, err := c.listenTailcatData(setupCtx)
 		result := tailcatListenResult{listener: listener, err: err}
 		select {
@@ -404,7 +404,7 @@ func (c *Client) activateTailcatSender(attempt *transferAttemptState) error {
 				_ = listener.Close()
 			}
 		}
-	}()
+	})
 
 	var listener tailcatDataListener
 	timer := time.NewTimer(max(time.Until(decisionDeadline), 0))
@@ -456,7 +456,7 @@ func (c *Client) activateTailcatSender(attempt *transferAttemptState) error {
 	}
 
 	acceptResult := make(chan tailcatDialResult)
-	go func() {
+	attempt.goSetup(func() {
 		bundle, err := listener.Accept(setupCtx)
 		result := tailcatDialResult{bundle: bundle, err: err}
 		select {
@@ -466,7 +466,7 @@ func (c *Client) activateTailcatSender(attempt *transferAttemptState) error {
 				_ = bundle.Close()
 			}
 		}
-	}()
+	})
 
 	status, statusErr := c.receiveTailcatStatus(decisionDeadline)
 	if statusErr != nil {
@@ -572,8 +572,9 @@ func (c *Client) watchTailcatSelection(attempt *transferAttemptState) {
 	if attempt == nil || attempt.tailcat.setupDone == nil {
 		return
 	}
-	_, _, deadline := attempt.beginTailcatSetup(c.stop.ctx)
-	go func() {
+	_, _, deadline := attempt.beginTailcatSetup(c.attemptContext(attempt))
+	attemptDone := c.attemptContext(attempt).Done()
+	attempt.goSetup(func() {
 		fallbackAt := deadline
 		if c.tailcatFallbackAllowed() {
 			fallbackAt = deadline.Add(-time.Second)
@@ -600,13 +601,13 @@ func (c *Client) watchTailcatSelection(attempt *transferAttemptState) {
 				return
 			case <-timer.C:
 				attempt.report(c.tailcatError("transport selection", context.DeadlineExceeded, ""))
-			case <-c.stop.ctx.Done():
+			case <-attemptDone:
 				return
 			}
-		case <-c.stop.ctx.Done():
+		case <-attemptDone:
 			return
 		}
-	}()
+	})
 }
 
 func (c *Client) finishTailcatReceiverDial(bundle *tailcatDataBundle, cancel context.CancelFunc, tokenValue string, attempt *transferAttemptState) error {
@@ -660,9 +661,10 @@ func (c *Client) processTailcatOffer(m message.Message, attempt *transferAttempt
 		return c.tailcatError("offer validation", err, tokenValue)
 	}
 
-	setupCtx, cancel, deadline := attempt.beginTailcatSetup(c.stop.ctx)
+	setupCtx, cancel, deadline := attempt.beginTailcatSetup(c.attemptContext(attempt))
+	attemptDone := c.attemptContext(attempt).Done()
 	dialResult := make(chan tailcatDialResult)
-	go func() {
+	attempt.goSetup(func() {
 		bundle, err := c.dialTailcatData(setupCtx, tokenValue)
 		result := tailcatDialResult{bundle: bundle, err: err}
 		select {
@@ -672,9 +674,9 @@ func (c *Client) processTailcatOffer(m message.Message, attempt *transferAttempt
 				_ = bundle.Close()
 			}
 		}
-	}()
+	})
 	if c.peerImplicitTailcatReady && c.peerStagedTransport && !c.peerRequiresTailcat() {
-		go func() {
+		attempt.goSetup(func() {
 			timer := time.NewTimer(time.Until(deadline))
 			defer timer.Stop()
 			select {
@@ -693,10 +695,10 @@ func (c *Client) processTailcatOffer(m message.Message, attempt *transferAttempt
 				if finishErr := c.finishTailcatReceiverFailure(context.DeadlineExceeded, tokenValue, attempt); finishErr != nil {
 					attempt.report(finishErr)
 				}
-			case <-c.stop.ctx.Done():
+			case <-attemptDone:
 				cancel()
 			}
-		}()
+		})
 		return nil
 	}
 	timer := time.NewTimer(time.Until(deadline))

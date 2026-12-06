@@ -605,6 +605,29 @@ type transferAttemptState struct {
 	tailcat        tailcatAttemptState
 	// tailcatStallWatch starts watchTailcatDataStall once per attempt.
 	tailcatStallWatch sync.Once
+	// setupWorkers are Tailcat setup goroutines that read the client's
+	// per-attempt state; transfer waits for them before it returns, so they
+	// never overlap the next attempt's reset.
+	setupWorkers sync.WaitGroup
+}
+
+// goSetup runs f as one of the attempt's setupWorkers.
+func (a *transferAttemptState) goSetup(f func()) {
+	if a == nil {
+		go f()
+		return
+	}
+	a.setupWorkers.Go(func() {
+		f()
+	})
+}
+
+// attemptContext ends with the transfer attempt (or the client, without one).
+func (c *Client) attemptContext(a *transferAttemptState) context.Context {
+	if a != nil && a.ctx != nil {
+		return a.ctx
+	}
+	return c.clientContext()
 }
 
 func (a *transferAttemptState) report(err error) {
@@ -2404,6 +2427,11 @@ func (c *Client) transfer() (err error) {
 		bundleReceived: make(chan *bundleReceiveUnit, 1),
 	}
 	attempt.bundles.attempt = attempt
+	// Cancel first so the setup workers end, then wait for them.
+	defer func() {
+		cancelAttempt(nil)
+		attempt.setupWorkers.Wait()
+	}()
 	c.bundles.active = &attempt.bundles
 	defer func() {
 		cleanupErr := c.finishTransferAttempt(attempt)

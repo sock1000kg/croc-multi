@@ -60,7 +60,7 @@ func (c *Client) openRelayChannels(attempt *transferAttemptState, indices []int,
 }
 
 func (c *Client) activateStagedTransportSender(attempt *transferAttemptState) error {
-	baseCtx, baseCancel, _ := attempt.beginTailcatSetup(c.stop.ctx)
+	baseCtx, baseCancel, _ := attempt.beginTailcatSetup(c.attemptContext(attempt))
 	setupCtx, timeoutCancel := context.WithTimeout(baseCtx, c.stagedSelectionTimeout())
 	cancel := func() {
 		timeoutCancel()
@@ -86,7 +86,7 @@ func (c *Client) activateStagedTransportSender(attempt *transferAttemptState) er
 	}()
 
 	listenResult := make(chan tailcatListenResult)
-	go func() {
+	attempt.goSetup(func() {
 		listener, err := c.listenTailcatData(setupCtx)
 		select {
 		case listenResult <- tailcatListenResult{listener: listener, err: err}:
@@ -95,7 +95,7 @@ func (c *Client) activateStagedTransportSender(attempt *transferAttemptState) er
 				_ = listener.Close()
 			}
 		}
-	}()
+	})
 	var listenResultC <-chan tailcatListenResult = listenResult
 	var acceptResultC <-chan tailcatDialResult
 	var setupDoneC <-chan struct{} = setupCtx.Done()
