@@ -63,6 +63,20 @@ while pid is None and time.time() - start < 30:
 if pid is None:
     sys.exit(0)
 
+def bytes_read(pid):
+    # croc's reads of the file and its sockets: they grow while data moves.
+    # The log cannot tell: croc's progress bar ends its lines with \r, which
+    # the bench's line-based filters hold back until the transfer ends.
+    try:
+        for line in open(f"/proc/{pid}/io"):
+            if line.startswith("rchar:"):
+                return int(line.split()[1])
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        pass
+    return 0
+
+
+last_bytes, last_move = bytes_read(pid), time.time()
 while True:
     time.sleep(2)
     try:
@@ -70,6 +84,9 @@ while True:
     except ProcessLookupError:
         break
     now = time.time()
+    b = bytes_read(pid)
+    if b - last_bytes >= 256 * 1024:
+        last_bytes, last_move = b, now
     with open(log, "rb") as f:
         f.seek(offset)
         text = f.read().decode("utf-8", "replace")
@@ -78,7 +95,7 @@ while True:
             if now - start > ABSENT_S:
                 end(pid, "absent")
                 break
-        elif now - os.path.getmtime(log) > STALL_S:
+        elif now - max(last_move, os.path.getmtime(log)) > STALL_S:
             end(pid, "stall")
             break
     else:
