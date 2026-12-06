@@ -1,0 +1,29 @@
+0.02 Multi-send code: benchhaiqe-benchhai-bench
+0.23 Bắt đầu gửi 143.00 MiB cho 3 người nhận
+0.33 [2] 52.253.109.222 đã vào, đang xác thực
+0.79 [2] r1 (52.253.109.222) sẵn sàng (1/3)
+0.81 [2] r1 chờ bắt đầu
+4.40 [3] ip-r3 đã vào, đang xác thực
+4.68 [3] r3 (ip-r3) sẵn sàng (2/3)
+4.84 [4] ip-r2 đã vào, đang xác thực
+5.12 [4] r2 (ip-r2) sẵn sàng (3/3)
+6.02 [2] r1 hub 10% 3.3 MB/s | [3] r3 hub 1% 0.8 MB/s | [4] r2 hub 0% 0.6 MB/s | đã tải lên
+11.52 [2] r1 hub 18% 2.1 MB/s | [3] r3 hub 3% 0.7 MB/s | [4] r2 hub 3% 0.7 MB/s | đã tải lên
+17.02 [2] r1 hub 26% 2.1 MB/s | [3] r3 hub 6% 0.7 MB/s | [4] r2 hub 6% 0.7 MB/s | đã tải lên
+21.24 [3] r3 (ip-r3) chuyển sang croc 1-1 ở 8% (1-1 dự kiến nhanh hơn hub)
+22.02 [2] r1 hub 33% 2.1 MB/s | [3] r3 1-1 8% 0.7 MB/s | [4] r2 hub 8% 0.7 MB/s | đã tải lên
+27.52 [2] r1 hub 43% 2.7 MB/s | [3] r3 1-1 8% 0.0 MB/s | [4] r2 hub 11% 0.9 MB/s | đã tải lên
+33.02 [2] r1 hub 53% 2.7 MB/s | [3] r3 1-1/relay 88% 38.9 MB/s | [4] r2 hub 14% 0.9 MB/s | đã tải lên
+37.23 [4] r2 (ip-r2) chuyển sang croc 1-1 ở 17% (1-1 dự kiến nhanh hơn hub)
+38.02 [2] r1 hub 62% 2.7 MB/s | [3] r3 1-1/relay 99% 0.0 MB/s | [4] r2 1-1 17% 0.8 MB/s | đã tải lên
+43.37 [3] r3 (ip-r3) xong qua 1-1/relay: 143.00 MiB trong 38.70 s (31.0 Mbit/s)
+43.41 [2] r1 hub 74% 3.6 MB/s | [3] r3 xong | [4] r2 1-1/direct 17% 0.0 MB/s | đã tải lên
+48.52 [2] r1 hub 86% 3.6 MB/s | [3] r3 xong | [4] r2 1-1/direct 51% 9.5 MB/s | đã tải lên
+53.52 [2] r1 hub 98% 3.6 MB/s | [3] r3 xong | [4] r2 1-1/direct 79% 8.2 MB/s | đã tải lên
+54.71 [2] r1 (52.253.109.222) xong qua hub: 143.00 MiB trong 53.92 s (22.2 Mbit/s)
+57.62 [4] r2 (ip-r2) xong qua 1-1/direct: 143.00 MiB trong 52.50 s (22.8 Mbit/s)
+57.64 Tóm tắt: 3/3 xong. Tải lên 143.17 MiB (1.001x) trong 57.39 s (20.9 Mbit/s); chậm nhất [4]
+57.66 bench: role=send-peer id=3 name=r3 route=1-1 path=relay bytes=149946368 seconds=38.70 mbps=31.0 result=done
+57.69 bench: role=send-peer id=2 name=r1 route=hub path=- bytes=149946368 seconds=53.92 mbps=22.2 result=done
+57.72 bench: role=send-peer id=4 name=r2 route=1-1 path=direct bytes=149946368 seconds=52.50 mbps=22.8 result=done
+57.75 bench: role=send n=3 done=3 bytes=149946368 uploaded=150124924 ratio=1.001 seconds=57.39 mbps=20.9

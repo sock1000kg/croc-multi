@@ -1,0 +1,33 @@
+0.02 Multi-send code: benchhaige-benchhai-bench
+0.21 Bắt đầu gửi 143.00 MiB cho 3 người nhận
+0.42 [2] 52.253.109.222 đã vào, đang xác thực
+1.49 [3] ip-r3 đã vào, đang xác thực
+2.02 [2] r1 (52.253.109.222) sẵn sàng (1/3)
+2.07 [2] r1 chờ bắt đầu
+3.02 [3] r3 (ip-r3) sẵn sàng (2/3)
+4.35 [4] ip-r2 đã vào, đang xác thực
+5.83 [4] r2 (ip-r2) sẵn sàng (3/3)
+7.03 [2] r1 hub 5% 1.5 MB/s | [3] r3 hub 4% 2.0 MB/s | [4] r2 hub 0% 0.0 MB/s
+11.39 [2] r1 (52.253.109.222) chuyển sang croc 1-1 ở 8% (1-1 dự kiến nhanh hơn hub)
+12.02 [2] r1 1-1 9% 1.4 MB/s | [3] r3 hub 9% 1.6 MB/s | [4] r2 hub 3% 0.8 MB/s
+17.02 [2] r1 1-1 8% 0.0 MB/s | [3] r3 hub 15% 1.8 MB/s | [4] r2 hub 8% 1.8 MB/s
+22.52 [2] r1 1-1/relay 19% 4.2 MB/s | [3] r3 hub 22% 2.1 MB/s | [4] r2 hub 13% 1.4 MB/s
+27.52 [2] r1 1-1/relay 29% 3.0 MB/s | [3] r3 hub 30% 2.4 MB/s | [4] r2 hub 17% 1.2 MB/s
+33.02 [2] r1 1-1/relay 41% 3.6 MB/s | [3] r3 hub 39% 2.4 MB/s | [4] r2 hub 21% 1.1 MB/s
+37.72 [4] r2 (ip-r2) chuyển sang croc 1-1 ở 24% (1-1 dự kiến nhanh hơn hub)
+38.02 [2] r1 1-1/relay 52% 2.9 MB/s | [3] r3 hub 47% 2.4 MB/s | [4] r2 1-1 25% 1.2 MB/s
+43.02 [2] r1 1-1/relay 63% 3.3 MB/s | [3] r3 hub 57% 3.3 MB/s | [4] r2 1-1 24% 0.0 MB/s | đã tải lên
+48.52 [2] r1 1-1/relay 79% 3.1 MB/s | [3] r3 hub 71% 3.6 MB/s | [4] r2 1-1/direct 31% 3.6 MB/s | đã tải lên
+53.52 [2] r1 1-1/relay 82% 1.4 MB/s | [3] r3 hub 83% 3.6 MB/s | [4] r2 1-1/direct 44% 3.6 MB/s | đã tải lên
+58.52 [2] r1 1-1/relay 86% 1.1 MB/s | [3] r3 hub 95% 3.6 MB/s | [4] r2 1-1/direct 58% 4.4 MB/s | đã tải lên
+61.25 [3] r3 (ip-r3) xong qua hub: 143.00 MiB trong 58.23 s (20.6 Mbit/s)
+63.52 [2] r1 1-1/relay 89% 0.8 MB/s | [3] r3 xong | [4] r2 1-1/direct 70% 3.7 MB/s | đã tải lên
+69.02 [2] r1 1-1/relay 92% 0.8 MB/s | [3] r3 xong | [4] r2 1-1/direct 87% 3.7 MB/s | đã tải lên
+74.02 [2] r1 1-1/relay 96% 1.3 MB/s | [3] r3 xong | [4] r2 1-1/direct 97% 2.4 MB/s | đã tải lên
+75.21 [4] r2 (ip-r2) xong qua 1-1/direct: 143.00 MiB trong 69.38 s (17.3 Mbit/s)
+76.80 [2] r1 (52.253.109.222) xong qua 1-1/relay: 143.00 MiB trong 74.79 s (16.0 Mbit/s)
+76.83 Tóm tắt: 3/3 xong. Tải lên 143.17 MiB (1.001x) trong 76.59 s (15.7 Mbit/s); chậm nhất [2]
+76.86 bench: role=send-peer id=3 name=r3 route=hub path=- bytes=149946368 seconds=58.23 mbps=20.6 result=done
+76.88 bench: role=send-peer id=4 name=r2 route=1-1 path=direct bytes=149946368 seconds=69.38 mbps=17.3 result=done
+76.91 bench: role=send-peer id=2 name=r1 route=1-1 path=relay bytes=149946368 seconds=74.79 mbps=16.0 result=done
+76.94 bench: role=send n=3 done=3 bytes=149946368 uploaded=150124924 ratio=1.001 seconds=76.59 mbps=15.7

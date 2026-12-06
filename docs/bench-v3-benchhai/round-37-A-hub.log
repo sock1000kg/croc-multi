@@ -1,0 +1,24 @@
+0.02 Multi-send code: benchhaiog-benchhai-bench
+0.22 Bắt đầu gửi 57.00 MiB cho 3 người nhận
+1.18 [2] 52.253.109.222 đã vào, đang xác thực
+3.45 [2] r1 (52.253.109.222) sẵn sàng (1/3)
+3.48 [2] r1 chờ bắt đầu
+4.73 [3] ip-r3 đã vào, đang xác thực
+5.73 [4] ip-r2 đã vào, đang xác thực
+6.91 [3] r3 (ip-r3) sẵn sàng (2/3)
+8.09 [4] r2 (ip-r2) sẵn sàng (3/3)
+8.52 [2] r1 hub 19% 2.1 MB/s | [3] r3 hub 0% 0.0 MB/s | [4] r2 hub 0% 0.0 MB/s
+14.02 [2] r1 hub 32% 1.4 MB/s | [3] r3 hub 32% 1.4 MB/s | [4] r2 hub 32% 2.8 MB/s
+19.52 [2] r1 hub 45% 1.4 MB/s | [3] r3 hub 45% 1.4 MB/s | [4] r2 hub 46% 1.4 MB/s
+25.02 [2] r1 hub 59% 1.4 MB/s | [3] r3 hub 58% 1.4 MB/s | [4] r2 hub 58% 1.4 MB/s
+30.02 [2] r1 hub 71% 1.4 MB/s | [3] r3 hub 71% 1.4 MB/s | [4] r2 hub 70% 1.4 MB/s
+35.52 [2] r1 hub 84% 1.4 MB/s | [3] r3 hub 84% 1.4 MB/s | [4] r2 hub 83% 1.4 MB/s
+40.52 [2] r1 hub 96% 1.4 MB/s | [3] r3 hub 96% 1.4 MB/s | [4] r2 hub 96% 1.4 MB/s
+42.29 [4] r2 (ip-r2) xong qua hub: 57.00 MiB trong 34.21 s (14.0 Mbit/s)
+42.31 [3] r3 (ip-r3) xong qua hub: 57.00 MiB trong 35.40 s (13.5 Mbit/s)
+42.38 [2] r1 (52.253.109.222) xong qua hub: 57.00 MiB trong 38.94 s (12.3 Mbit/s)
+42.41 Tóm tắt: 3/3 xong. Tải lên 57.07 MiB (1.001x) trong 42.17 s (11.3 Mbit/s); chậm nhất [2]
+42.43 bench: role=send-peer id=4 name=r2 route=hub path=- bytes=59768832 seconds=34.21 mbps=14.0 result=done
+42.45 bench: role=send-peer id=3 name=r3 route=hub path=- bytes=59768832 seconds=35.40 mbps=13.5 result=done
+42.47 bench: role=send-peer id=2 name=r1 route=hub path=- bytes=59768832 seconds=38.94 mbps=12.3 result=done
+42.49 bench: role=send n=3 done=3 bytes=59768832 uploaded=59840060 ratio=1.001 seconds=42.17 mbps=11.3

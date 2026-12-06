@@ -265,7 +265,9 @@ Về độ tin cậy:
 - r1 là VM trên mạng Azure, nhanh hơn người dùng thật nhiều. Trong `real` và B, nó làm croc 1-1 song
   song và người nhanh trông tốt hơn thực tế; người chậm nhất (r2, 69.4 Mbit/s) quyết định thời gian cả
   nhóm.
-- Số liệu gốc: `bench-v3-benchhai/results.csv`; bảng trên là `scripts/bench/v3-summary.py bench-v3-benchhai`.
+- Số liệu gốc: `docs/bench-v3-benchhai/` (`results.csv` và log từng vòng; không có file thử, và IP nhà
+  của người gửi và r2, r3 được thay bằng `ip-sender`, `ip-r2`, `ip-r3`). Bảng trên là
+  `scripts/bench/v3-summary.py docs/bench-v3-benchhai`.
 
 ## 8. Kết luận
 

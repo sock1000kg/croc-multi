@@ -1,0 +1,43 @@
+0.01 Multi-send code: benchhailo-benchhai-bench
+0.24 Bắt đầu gửi 143.00 MiB cho 3 người nhận
+3.18 [2] 52.253.109.222 đã vào, đang xác thực
+3.79 [3] ip-r2 đã vào, đang xác thực
+4.47 [4] ip-r3 đã vào, đang xác thực
+4.71 [2] r1 (52.253.109.222) sẵn sàng (1/3)
+4.74 [2] r1 chờ bắt đầu
+5.48 [3] r2 (ip-r2) sẵn sàng (2/3)
+6.01 [4] r3 (ip-r3) sẵn sàng (3/3)
+10.02 [2] r1 hub 7% 2.6 MB/s | [3] r2 hub 1% 0.5 MB/s | [4] r3 hub 1% 0.5 MB/s
+15.52 [2] r1 hub 15% 2.0 MB/s | [3] r2 hub 4% 0.8 MB/s | [4] r3 hub 4% 0.8 MB/s
+21.02 [2] r1 hub 22% 2.0 MB/s | [3] r2 hub 7% 0.8 MB/s | [4] r3 hub 7% 0.7 MB/s
+26.01 [2] r1 hub 29% 2.0 MB/s | [3] r2 hub 10% 0.8 MB/s | [4] r3 hub 9% 0.8 MB/s
+31.51 [2] r1 hub 37% 2.0 MB/s | [3] r2 hub 12% 0.8 MB/s | [4] r3 hub 12% 0.7 MB/s | đã tải lên
+36.52 [2] r1 hub 43% 2.0 MB/s | [3] r2 hub 15% 0.8 MB/s | [4] r3 hub 14% 0.8 MB/s | đã tải lên
+42.01 [2] r1 hub 51% 2.0 MB/s | [3] r2 hub 18% 0.8 MB/s | [4] r3 hub 17% 0.8 MB/s | đã tải lên
+47.51 [2] r1 hub 59% 2.1 MB/s | [3] r2 hub 20% 0.6 MB/s | [4] r3 hub 20% 0.8 MB/s | đã tải lên
+53.01 [2] r1 hub 66% 2.0 MB/s | [3] r2 hub 23% 0.8 MB/s | [4] r3 hub 23% 0.7 MB/s | đã tải lên
+58.51 [2] r1 hub 73% 2.0 MB/s | [3] r2 hub 26% 0.8 MB/s | [4] r3 hub 25% 0.8 MB/s | đã tải lên
+64.01 [2] r1 hub 81% 2.0 MB/s | [3] r2 hub 29% 0.8 MB/s | [4] r3 hub 28% 0.7 MB/s | đã tải lên
+69.01 [2] r1 hub 87% 2.0 MB/s | [3] r2 hub 31% 0.7 MB/s | [4] r3 hub 31% 0.8 MB/s | đã tải lên
+74.01 [2] r1 hub 95% 2.1 MB/s | [3] r2 hub 33% 0.7 MB/s | [4] r3 hub 33% 0.8 MB/s | đã tải lên
+77.80 [2] r1 (52.253.109.222) xong qua hub: 143.00 MiB trong 73.10 s (16.4 Mbit/s)
+79.01 [2] r1 xong | [3] r2 hub 34% 0.4 MB/s | [4] r3 hub 39% 2.1 MB/s | đã tải lên
+84.01 [2] r1 xong | [3] r2 hub 37% 0.8 MB/s | [4] r3 hub 48% 2.8 MB/s | đã tải lên
+89.51 [2] r1 xong | [3] r2 hub 38% 0.2 MB/s | [4] r3 hub 60% 3.3 MB/s | đã tải lên
+95.01 [2] r1 xong | [3] r2 hub 39% 0.3 MB/s | [4] r3 hub 71% 3.2 MB/s | đã tải lên
+100.01 [2] r1 xong | [3] r2 hub 42% 1.0 MB/s | [4] r3 hub 81% 2.6 MB/s | đã tải lên
+105.51 [2] r1 xong | [3] r2 hub 43% 0.3 MB/s | [4] r3 hub 92% 3.2 MB/s | đã tải lên
+109.65 [4] r3 (ip-r3) xong qua hub: 143.00 MiB trong 103.65 s (11.6 Mbit/s)
+111.00 [2] r1 xong | [3] r2 hub 45% 0.5 MB/s | [4] r3 xong | đã tải lên
+116.00 [2] r1 xong | [3] r2 hub 48% 1.2 MB/s | [4] r3 xong | đã tải lên
+121.50 [2] r1 xong | [3] r2 hub 53% 1.0 MB/s | [4] r3 xong | đã tải lên
+126.50 [2] r1 xong | [3] r2 hub 60% 2.3 MB/s | [4] r3 xong | đã tải lên
+132.00 [2] r1 xong | [3] r2 hub 71% 3.6 MB/s | [4] r3 xong | đã tải lên
+137.50 [2] r1 xong | [3] r2 hub 84% 3.4 MB/s | [4] r3 xong | đã tải lên
+142.50 [2] r1 xong | [3] r2 hub 94% 2.9 MB/s | [4] r3 xong | đã tải lên
+147.34 [3] r2 (ip-r2) xong qua hub: 143.00 MiB trong 141.88 s (8.5 Mbit/s)
+147.36 Tóm tắt: 3/3 xong. Tải lên 143.17 MiB (1.001x) trong 147.12 s (8.2 Mbit/s); chậm nhất [3]
+147.38 bench: role=send-peer id=2 name=r1 route=hub path=- bytes=149946368 seconds=73.10 mbps=16.4 result=done
+147.40 bench: role=send-peer id=4 name=r3 route=hub path=- bytes=149946368 seconds=103.65 mbps=11.6 result=done
+147.42 bench: role=send-peer id=3 name=r2 route=hub path=- bytes=149946368 seconds=141.88 mbps=8.5 result=done
+147.44 bench: role=send n=3 done=3 bytes=149946368 uploaded=150124924 ratio=1.001 seconds=147.12 mbps=8.2
