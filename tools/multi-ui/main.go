@@ -491,7 +491,8 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, s.croc, args...)
-	cmd.Env = append(os.Environ(), "CROC_SECRET="+req.Code)
+	// Not a terminal, croc prints progress every 5 s; ask for it more often.
+	cmd.Env = append(os.Environ(), "CROC_SECRET="+req.Code, "CROC_PROGRESS_EVERY=400ms")
 	if pass := strings.TrimSpace(req.Pass); pass != "" {
 		cmd.Env = append(cmd.Env, "CROC_PASS="+pass)
 	}
@@ -563,11 +564,11 @@ func (j *job) add(line string) {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	// Progress redraws arrive as many CR-separated lines: keep only the latest.
+	// Progress lines come every few hundred ms: keep only the latest, with the
+	// time of the first, which is when that stretch of progress began.
 	now := time.Since(j.Started).Milliseconds()
 	if n := len(j.lines); n > 0 && isProgress(line) && isProgress(j.lines[n-1]) {
 		j.lines[n-1] = line
-		j.times[n-1] = now
 	} else if len(j.lines) < 50000 {
 		j.lines = append(j.lines, line)
 		j.times = append(j.times, now)
@@ -585,8 +586,10 @@ func expandHome(p string) string {
 	return p
 }
 
+// isProgress matches croc's progress lines: the sender's "[2] binh hub 64%
+// 23.6 MB/s | …" and the receiver's "file: 64% (123 / 456 bytes)".
 func isProgress(s string) bool {
-	return strings.Contains(s, "%") && (strings.Contains(s, "|") || strings.Contains(s, "/s"))
+	return strings.Contains(s, "%") && (strings.Contains(s, "|") || strings.Contains(s, "/s") || strings.HasSuffix(s, " bytes)"))
 }
 
 func splitCRLF(data []byte, atEOF bool) (int, []byte, error) {
