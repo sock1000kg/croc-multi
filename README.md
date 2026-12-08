@@ -10,6 +10,34 @@
 </p>
 
 
+## Giao diện web cho multi-send (croc-multi)
+
+Repo này có thêm giao diện web để gửi một file cho nhiều người và nhận file mà không
+cần gõ lệnh croc. Web chạy trên máy của bạn, chỉ mở ở `127.0.0.1`. Mỗi người, dù gửi
+hay nhận, tự chạy nó trên máy mình. Thứ duy nhất phải host là relay của nhóm.
+
+1. Cài Go 1.27 trở lên (<https://go.dev/dl/>) rồi clone repo này.
+2. Chạy:
+   - **Windows:** bấm đúp vào `tools\multi-ui\start.cmd`.
+   - **Linux, macOS:** `sh tools/multi-ui/start.sh`.
+   - Hoặc, trong thư mục repo: `go run ./tools/multi-ui`.
+3. Trình duyệt tự mở <http://127.0.0.1:8088>. Lần đầu mất khoảng một phút để build
+   croc từ chính repo này vào `bin/multi-ui/`.
+4. Giữ relay mặc định `4.194.10.64:9009` (relay của nhóm) và nhập **mật khẩu relay**.
+   Hỏi người quản lý relay để lấy mật khẩu. Người gửi và mọi người nhận phải dùng cùng
+   relay, cùng mật khẩu.
+5. Người gửi: tab **Gửi**, chọn file và số người nhận, bấm **Bắt đầu gửi**, rồi gửi
+   **code** cho mọi người. Người nhận: tab **Nhận**, dán code, chọn thư mục lưu, bấm
+   **Bắt đầu nhận**.
+
+Thoát bằng cách đóng cửa sổ terminal hoặc bấm Ctrl+C; các phiên croc đang chạy dừng
+theo. Muốn thử trên một máy mà không cần relay nhóm: chạy
+`bin/multi-ui/croc --pass matkhau relay`, rồi trong web nhập relay `127.0.0.1:9009` và
+mật khẩu `matkhau`.
+
+Tùy chọn, cách nhận tiếp khi rớt mạng và bảng lỗi thường gặp:
+[tools/multi-ui/README.md](tools/multi-ui/README.md).
+
 ## About
 
 `croc` is a tool that allows any two computers to simply and securely transfer files and folders. AFAIK, _croc_ is the only CLI file-transfer tool that does **all** of the following:
