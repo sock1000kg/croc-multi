@@ -10,8 +10,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -55,11 +53,14 @@ type job struct {
 	Name    string    `json:"name"` // recv: --name
 	Route   string    `json:"route"`
 	Stopped bool      `json:"stopped"` // the user pressed Stop
+	Approve bool      `json:"approve"` // send: --approve
 
-	mu     sync.Mutex
-	lines  []string
-	times  []int64 // ms since Started, one per line
-	cancel context.CancelFunc
+	mu      sync.Mutex
+	lines   []string
+	times   []int64 // ms since Started, one per line
+	partial string  // output after the last line break, e.g. croc's "(y/N)" question
+	stdin   io.WriteCloser
+	cancel  context.CancelFunc
 }
 
 type server struct {
@@ -76,6 +77,7 @@ type startReq struct {
 	Files     string `json:"files"` // one path per line
 	Receivers int    `json:"receivers"`
 	Route     string `json:"route"`
+	Approve   bool   `json:"approve"`
 	Name      string `json:"name"`
 	Out       string `json:"out"`
 }
@@ -106,8 +108,10 @@ func main() {
 	mux.HandleFunc("GET /api/jobs/{id}/log", s.logs)
 	mux.HandleFunc("POST /api/jobs", s.start)
 	mux.HandleFunc("POST /api/jobs/{id}/stop", s.stop)
+	mux.HandleFunc("POST /api/jobs/{id}/answer", s.answer)
 	mux.HandleFunc("POST /api/jobs/clear", s.clear)
 	mux.HandleFunc("GET /api/browse", browse)
+	mux.HandleFunc("GET /api/size", folderSize)
 	mux.HandleFunc("POST /api/open", openFolder)
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -237,6 +241,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			"running": j.Running, "exit": j.Exit, "status": j.Status,
 			"elapsed": j.elapsed().Round(time.Second).String(), "lines": len(j.lines), "elapsedMs": j.elapsed().Milliseconds(),
 			"relay": j.Relay, "want": j.Want, "out": j.Out, "name": j.Name, "route": j.Route, "stopped": j.Stopped,
+			"approve": j.Approve, "prompt": j.prompt(),
 		})
 		j.mu.Unlock()
 	}
@@ -262,7 +267,7 @@ func (s *server) find(r *http.Request) *job {
 func (s *server) logs(w http.ResponseWriter, r *http.Request) {
 	j := s.find(r)
 	if j == nil {
-		http.Error(w, "no such job", http.StatusNotFound)
+		http.Error(w, "không có phiên này", http.StatusNotFound)
 		return
 	}
 	from, _ := strconv.Atoi(r.URL.Query().Get("from"))
@@ -280,7 +285,7 @@ func (s *server) logs(w http.ResponseWriter, r *http.Request) {
 func (s *server) stop(w http.ResponseWriter, r *http.Request) {
 	j := s.find(r)
 	if j == nil {
-		http.Error(w, "no such job", http.StatusNotFound)
+		http.Error(w, "không có phiên này", http.StatusNotFound)
 		return
 	}
 	j.mu.Lock()
@@ -288,6 +293,53 @@ func (s *server) stop(w http.ResponseWriter, r *http.Request) {
 	j.mu.Unlock()
 	j.cancel()
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// answer replies to croc's "(y/N)" question: let a receiver in (--approve)
+// or refuse them.
+func (s *server) answer(w http.ResponseWriter, r *http.Request) {
+	j := s.find(r)
+	if j == nil {
+		http.Error(w, "không có phiên này", http.StatusNotFound)
+		return
+	}
+	var req struct {
+		Yes bool `json:"yes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	j.mu.Lock()
+	q, in := j.prompt(), j.stdin
+	if q != "" {
+		j.partial = ""
+	}
+	j.mu.Unlock()
+	if q == "" {
+		http.Error(w, "không còn câu hỏi nào chờ trả lời", http.StatusConflict)
+		return
+	}
+	reply, verdict := "n\n", "từ chối"
+	if req.Yes {
+		reply, verdict = "y\n", "cho nhận"
+	}
+	// croc does not end the question's line; log it with the answer.
+	j.add(q + " → " + verdict)
+	if _, err := io.WriteString(in, reply); err != nil {
+		http.Error(w, "croc không nhận câu trả lời: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// prompt is croc's unanswered "(y/N)" question, or "". The caller holds j.mu.
+func (j *job) prompt() string {
+	q := strings.TrimSpace(stripANSI(j.partial))
+	if j.stdin == nil || !strings.HasSuffix(q, "(y/N)") {
+		return ""
+	}
+	return q
 }
 
 // stopAll cancels every running child and waits briefly for them to exit.
@@ -390,6 +442,36 @@ func browse(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"dir": dir, "parent": parent, "entries": out})
 }
 
+// folderSize adds up the files under a folder for the file list, giving up
+// after a few seconds on a huge tree (complete is then false).
+func folderSize(w http.ResponseWriter, r *http.Request) {
+	root := filepath.Clean(strings.TrimSpace(r.URL.Query().Get("path")))
+	deadline := time.Now().Add(3 * time.Second)
+	var size, files int64
+	complete := true
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // unreadable entries are skipped, as croc would fail on them anyway
+		}
+		if time.Now().After(deadline) {
+			complete = false
+			return filepath.SkipAll
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				size += info.Size()
+				files++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{"size": size, "files": files, "complete": complete})
+}
+
 // openFolder shows a folder (or a file's folder) in the system file manager.
 func openFolder(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -457,6 +539,9 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 			req.Receivers = 1
 		}
 		args = append(args, "send", "--receivers", strconv.Itoa(req.Receivers))
+		if req.Approve {
+			args = append(args, "--approve")
+		}
 		if req.Route != "" && req.Route != "auto" {
 			args = append(args, "--route", req.Route)
 		}
@@ -500,6 +585,16 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
 	cmd.Stderr = pw
+	// --approve asks "(y/N)" on stdin for each receiver; the browser answers.
+	var stdin io.WriteCloser
+	if req.Kind == "send" && req.Approve {
+		var err error
+		if stdin, err = cmd.StdinPipe(); err != nil {
+			cancel()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	prepareChild(cmd)
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -512,23 +607,38 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	j := &job{ID: len(s.jobs) + 1, Kind: req.Kind, Label: label, Code: req.Code,
 		Started: time.Now(), Running: true, cancel: cancel,
 		Relay: strings.TrimSpace(req.Relay), Want: req.Receivers, Out: req.Out,
-		Name: strings.TrimSpace(req.Name), Route: req.Route}
+		Name: strings.TrimSpace(req.Name), Route: req.Route,
+		Approve: req.Kind == "send" && req.Approve, stdin: stdin}
 	s.jobs = append(s.jobs, j)
 	s.mu.Unlock()
 	j.add("$ croc " + strings.Join(args, " "))
 
+	readDone := make(chan struct{})
 	go func() {
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 64*1024), 1024*1024)
-		sc.Split(splitCRLF)
-		for sc.Scan() {
-			j.add(stripANSI(sc.Text()))
+		defer close(readDone)
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := pr.Read(buf)
+			if n > 0 {
+				j.feed(buf[:n])
+			}
+			if err != nil {
+				break
+			}
 		}
-		io.Copy(io.Discard, pr)
+		j.mu.Lock()
+		rest := j.partial
+		j.partial = ""
+		j.mu.Unlock()
+		j.add(stripANSI(rest))
 	}()
 	go func() {
 		err := cmd.Wait()
 		pw.Close()
+		<-readDone
+		if stdin != nil {
+			stdin.Close()
+		}
 		code := 0
 		if err != nil {
 			code = -1
@@ -537,7 +647,6 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cancel()
-		time.Sleep(200 * time.Millisecond) // let the scanner drain
 		j.mu.Lock()
 		j.Running = false
 		j.Exit = code
@@ -555,6 +664,30 @@ func (j *job) elapsed() time.Duration {
 		return j.Ended.Sub(j.Started)
 	}
 	return time.Since(j.Started)
+}
+
+// feed splits croc's output into lines. What follows the last line break
+// stays in j.partial: croc's "(y/N)" question has no line break after it.
+func (j *job) feed(b []byte) {
+	j.mu.Lock()
+	data := j.partial + string(b)
+	var lines []string
+	for {
+		i := strings.IndexAny(data, "\r\n")
+		if i < 0 {
+			break
+		}
+		lines = append(lines, data[:i])
+		data = data[i+1:]
+	}
+	if len(data) > 1<<20 { // no line break in 1 MiB: not a question, keep it as a line
+		lines, data = append(lines, data), ""
+	}
+	j.partial = data
+	j.mu.Unlock()
+	for _, l := range lines {
+		j.add(stripANSI(l))
+	}
 }
 
 func (j *job) add(line string) {
@@ -590,16 +723,6 @@ func expandHome(p string) string {
 // 23.6 MB/s | …" and the receiver's "file: 64% (123 / 456 bytes)".
 func isProgress(s string) bool {
 	return strings.Contains(s, "%") && (strings.Contains(s, "|") || strings.Contains(s, "/s") || strings.HasSuffix(s, " bytes)"))
-}
-
-func splitCRLF(data []byte, atEOF bool) (int, []byte, error) {
-	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
-		return i + 1, data[:i], nil
-	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
 }
 
 func stripANSI(s string) string {

@@ -44,7 +44,9 @@ Các tùy chọn (thêm sau lệnh, ví dụ `start.cmd -addr 127.0.0.1:8089`):
 3. Chọn file hoặc thư mục.
 4. Đặt số người nhận tối đa.
 5. Chọn đường gửi. Nếu không chắc, giữ **Tự động**.
-6. Bấm **Bắt đầu gửi**, rồi gửi **code** cho mọi người.
+6. Muốn tự quyết ai được nhận thì bật **Duyệt từng người nhận**: mỗi người nhập đúng
+   code sẽ hiện ở đầu phiên gửi với hai nút **Cho nhận** và **Từ chối**.
+7. Bấm **Bắt đầu gửi**, rồi gửi **code** cho mọi người.
 
 Giữ multi-ui chạy cho tới khi người cuối cùng nhận xong. Khi người gửi thoát, phòng
 đóng lại và relay xóa dữ liệu.
@@ -71,6 +73,17 @@ chừng, bấm **Nhận tiếp** (hoặc nhận lại với cùng mã và cùng 
 | Không kết nối được tới relay | Relay chưa chạy hoặc sai địa chỉ |
 | Code đang được một người gửi khác dùng | Bấm tạo code mới rồi gửi lại |
 | Phòng đã đủ người nhận | Người gửi đặt số người nhận tối đa thấp hơn số người vào |
+| Dữ liệu lớn hơn bộ đệm đĩa của relay | Relay chỉ giữ phòng tới một dung lượng nhất định (tổng dung lượng hiện dưới danh sách file). Bớt file, chia thư mục ra gửi nhiều lần, hoặc nhờ người quản lý relay tăng giới hạn |
+| Thư mục lưu đã có file cùng tên | Chọn thư mục lưu khác, hoặc xóa hay đổi tên file cũ |
 | Người nhận đứng ở "Đang tìm người gửi" | Sai code, relay hoặc mật khẩu; hoặc người gửi đã gửi xong và đóng phòng |
 | Croc 1-1 chậm | Không đi thẳng được nên croc đi qua relay công cộng của croc. Chọn **Tự động** hoặc **Chỉ qua relay** |
 | Không tự mở trình duyệt | Tự mở địa chỉ in trong terminal |
+
+Khi một phiên lỗi, nhật ký croc của phiên đó tự mở ra. Lỗi croc chưa có bản dịch được
+hiện nguyên văn, có chữ "croc báo lỗi:" ở đầu.
+
+## Cho người sửa croc
+
+`index.html` đọc dòng chữ croc in ra. Các câu nó dựa vào được liệt kê trong
+`croc_messages_test.go`; đổi câu chữ của croc mà không sửa `index.html` thì
+`go test ./tools/multi-ui` báo lỗi.

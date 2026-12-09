@@ -36,8 +36,10 @@
   @media (max-width:640px) { .bar { padding:0 16px; gap:10px; } .brand small { display:none; } .sess-head { flex-wrap:wrap; } .split > div { overflow-x:auto; } }
 
   /* control panel */
-  .panel { background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); position:sticky; top:16px; }
-  @media (max-width:1040px) { .panel { position:static; } }
+  /* The panel stays in view while the sessions scroll; when it is taller than
+     the window it scrolls on its own, so its lower fields stay reachable. */
+  .panel { background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); position:sticky; top:16px; max-height:calc(100vh - 32px); overflow-y:auto; overscroll-behavior:contain; }
+  @media (max-width:1040px) { .panel { position:static; max-height:none; overflow:visible; } }
   .mode { display:grid; grid-template-columns:1fr 1fr; padding:6px; gap:6px; border-bottom:1px solid var(--line); }
   .mode button { border:0; background:none; padding:10px; border-radius:var(--r-md); font-weight:600; color:var(--mute); display:flex; align-items:center; justify-content:center; gap:8px; }
   .mode button:hover { background:var(--sunk); color:var(--ink); }
@@ -197,6 +199,11 @@
   .callout.warn { background:var(--warn-soft); color:#7a4a0c; }
   .callout.bad { background:var(--bad-soft); color:#8e2a20; }
   .callout code { font-family:var(--mono); font-size:12px; }
+  .callout.ask { background:var(--hub-soft); color:var(--ink); border:1px solid #c5d3f5; }
+  .callout.ask b { font-weight:600; }
+  .callout.top { margin-top:0; }
+  .ent.up { color:var(--mute); }
+  .file .s.calc { font-style:italic; }
 
   details.raw { border-top:1px solid var(--line); }
   details.raw summary { padding:10px 20px; font-size:12px; color:var(--mute); cursor:pointer; user-select:none; list-style:none; }
@@ -289,6 +296,10 @@
             <label class="route-opt"><input type="radio" name="route" value="direct"><div><b>Croc 1-1 cho mọi người</b><span>Chuyển từng người sang croc 1-1 ngay khi họ sẵn sàng.</span></div></label>
           </div>
         </div>
+        <div class="fld">
+          <div class="lbl">Ai được vào phòng</div>
+          <label class="route-opt"><input type="checkbox" id="approve"><div><b>Duyệt từng người nhận</b><span>Ai nhập đúng code cũng phải chờ bạn bấm Cho nhận ở đây rồi mới được nhận file. Tắt thì ai có code là nhận được ngay.</span></div></label>
+        </div>
         <button class="btn go" onclick="start('send')">Bắt đầu gửi</button>
         <div class="err" id="err-send"></div>
       </div>
@@ -321,8 +332,8 @@
   <div class="dlg">
     <div class="dlg-h"><h3 id="pk-title">Chọn file</h3><button class="btn icon sm" onclick="closePicker()" aria-label="Đóng">✕</button></div>
     <div class="dlg-path">
-      <button class="btn" id="pk-up" onclick="browse(pk.parent)" title="Lên một cấp">Lên</button>
-      <button class="btn" onclick="browse('')" title="Ổ đĩa">Ổ đĩa</button>
+      <button class="btn" id="pk-back" onclick="pickerBack()" title="Về thư mục vừa xem trước đó (phím Backspace)" disabled><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7.5 3.5L3 8l4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Quay lại</button>
+      <button class="btn" onclick="browse('')" title="Danh sách ổ đĩa và thư mục người dùng">Ổ đĩa</button>
       <input class="in" id="pk-dir" aria-label="Đường dẫn" onkeydown="if(event.key==='Enter')browse(this.value)">
     </div>
     <div class="dlg-list" id="pk-list"></div>
@@ -363,18 +374,55 @@ function setMode(m) {
   $('p-send').hidden = m !== 'send'; $('p-recv').hidden = m !== 'recv';
 }
 const DEFAULT_RELAY = '4.194.10.64:9009';
-// errText turns croc's connection errors into what to do about them.
+// CROC_ERRORS turns croc's errors (mostly English) into Vietnamese, with what
+// to do about them. The wording they match is checked against croc's source
+// by croc_messages_test.go where croc defines it.
+const CROC_ERRORS = [
+  [/(?:GetFileAttributesEx|stat|open) (.+?): (?:The system cannot find the (?:path|file) specified|no such file or directory)/i, m => `Không tìm thấy ${m[1]}. File có thể đã bị xoá hoặc đổi tên; chọn lại file.`],
+  [/destination already exists(?: \(use --overwrite\))?: (.+)$/i, m => `Thư mục lưu đã có ${m[1]} (không phải phần dở của lần nhận trước). Chọn thư mục lưu khác, hoặc xoá hay đổi tên file cũ rồi nhận lại.`],
+  [/file already exists: (.+)$/i, m => `Thư mục lưu đã có ${m[1]}. Chọn thư mục lưu khác, hoặc xoá hay đổi tên file cũ rồi nhận lại.`],
+  [/file larger than this relay's buffer \(([\d.]+) GB\)/i, m => `Dữ liệu cần gửi lớn hơn bộ đệm đĩa của relay (tối đa ${m[1]} GB mỗi phòng). Bớt file hoặc chia thư mục ra gửi nhiều lần, hoặc nhờ người quản lý relay tăng giới hạn.`],
+  [/relay buffer is full/i, 'Bộ đệm đĩa của relay đang đầy vì các phòng khác. Thử lại sau ít phút.'],
+  [/relay buffer unavailable/i, 'Relay không mở được bộ đệm đĩa. Báo người quản lý relay.'],
+  [/receiver limit exceeds hub maximum|invalid receiver limit/i, 'Số người nhận vượt mức relay cho phép. Giảm số người nhận tối đa.'],
+  [/two files would be saved as "(.+?)"/i, m => `Có hai file sẽ bị lưu trùng tên "${m[1]}". Gửi chúng ở hai lần khác nhau.`],
+  [/too many files: (\d+) \(max (\d+)\)/i, m => `Quá nhiều file: ${m[1]} (tối đa ${m[2]}). Nén thư mục thành một file rồi gửi.`],
+  [/nothing to send/i, 'Không có gì để gửi: các mục đã chọn đều trống.'],
+  [/--route direct is not possible for these files: (.+)$/i, m => `Không gửi qua croc 1-1 được với các file này (${m[1]}). Chọn "Tự động" hoặc "Chỉ qua relay".`],
+  [/is not a folder/i, 'Đường dẫn lưu đã có nhưng là file, không phải thư mục. Chọn thư mục khác.'],
+  [/session rejected: locked|room-full/i, 'Phòng đã đủ người nhận: người gửi đặt số người nhận tối đa và đã có đủ người vào.'],
+  [/session rejected: refused|receiver refused/i, 'Người gửi đã từ chối cho bạn nhận.'],
+  [/session rejected: busy/i, 'Người gửi tạm không nhận người mới vì có quá nhiều lần nhập sai code. Thử lại sau.'],
+  [/session rejected: (?:wrong code|timed out)|authentication failed/i, 'Xác thực thất bại: code không khớp với người gửi. Kiểm tra lại code.'],
+  [/session rejected: (.+)$/i, m => 'Người gửi từ chối: ' + m[1]],
+  [/sender-gone/i, 'Người gửi đã rời phòng.'],
+  [/no-sender/i, 'Chưa có người gửi nào dùng code này trên relay.'],
+  [/already has a sender/i, 'Code này đang được một người gửi khác dùng. Bấm tạo code mới rồi gửi lại.'],
+  [/bad password/i, 'Sai mật khẩu relay. Nhập đúng mật khẩu relay của nhóm ở ô "Mật khẩu relay" rồi thử lại.'],
+  [/forcibly closed|connection reset/i, 'Relay đóng kết nối, thường do thiếu hoặc sai mật khẩu relay. Kiểm tra ô "Mật khẩu relay" rồi thử lại.'],
+  [/dial tcp ([^:]+:\d+).*refused/i, m => `Không kết nối được tới relay ${m[1]}: relay chưa chạy hoặc sai địa chỉ.`],
+  [/i\/o timeout|no such host/i, 'Không tới được relay: kiểm tra địa chỉ relay và mạng.'],
+  [/hash-mismatch/i, 'Dữ liệu nhận về bị hỏng (sai mã băm). Nhận lại vào cùng thư mục.'],
+  [/receive data: EOF|unexpected EOF/i, 'Mất kết nối với relay giữa chừng. Phần đã nhận vẫn được giữ.'],
+  [/receiver did not become ready/i, 'không báo sẵn sàng (máy nhận gặp lỗi, xem phía người nhận)'],
+  [/member stalled/i, 'không nhận thêm dữ liệu quá lâu nên relay ngắt'],
+  [/^disconnected$/i, 'mất kết nối'],
+  [/receiver failed: (.+)$/i, m => 'máy nhận báo lỗi: ' + whyVI(m[1])],
+];
+// whyVI translates a short reason croc gives for one receiver; one without a
+// translation is shown as it is.
+function whyVI(r) {
+  const t = String(r || '').trim();
+  for (const [re, out] of CROC_ERRORS) { const m = re.exec(t); if (m) return typeof out === 'function' ? out(m) : out; }
+  return t;
+}
+const VIET = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+// errText says in Vietnamese what went wrong. An error croc gives that has no
+// translation yet is still shown, word for word, marked as croc's own.
 function errText(ln) {
-  const nf = /(?:GetFileAttributesEx|stat|open) (.+?): (?:The system cannot find the (?:path|file) specified|no such file or directory)/i.exec(ln);
-  if (nf) return `Không tìm thấy ${nf[1]}. File có thể đã bị xoá hoặc đổi tên; chọn lại file.`;
-  if (/room-full/i.test(ln)) return 'Phòng đã đủ người nhận: người gửi đặt số người nhận tối đa và đã có đủ người vào.';
-  if (/already has a sender/i.test(ln)) return 'Code này đang được một người gửi khác dùng. Bấm tạo code mới rồi gửi lại.';
-  if (/bad password/i.test(ln)) return 'Sai mật khẩu relay. Nhập đúng mật khẩu relay của nhóm ở ô "Mật khẩu relay" rồi thử lại.';
-  if (/forcibly closed|connection reset/i.test(ln)) return 'Relay đóng kết nối, thường do thiếu hoặc sai mật khẩu relay. Kiểm tra ô "Mật khẩu relay" rồi thử lại.';
-  const m = /dial tcp ([^:]+:\d+).*refused/i.exec(ln);
-  if (m) return `Không kết nối được tới relay ${m[1]}: relay chưa chạy hoặc sai địa chỉ.`;
-  if (/i\/o timeout|no such host/i.test(ln)) return 'Không tới được relay: kiểm tra địa chỉ relay và mạng.';
-  return ln;
+  const t = String(ln || '').trim().replace(/^(?:hub|error|lỗi):\s*/i, '');
+  for (const [re, out] of CROC_ERRORS) { const m = re.exec(t); if (m) return typeof out === 'function' ? out(m) : out; }
+  return VIET.test(t) ? t : 'croc báo lỗi: ' + t;
 }
 async function newCode() { $('code').value = (await api('/api/info')).code; }
 function bump(d) { const e = $('receivers'); e.value = Math.max(1, (+e.value || 1) + d); }
@@ -382,9 +430,11 @@ function renderFiles() {
   const box = $('files');
   const add = `<button class="add" onclick="openPicker('files')">+ Thêm file hoặc thư mục</button>`;
   if (!ui.files.length) { box.innerHTML = `<div class="none">Chưa có file nào.</div>` + add; return; }
-  const total = ui.files.reduce((a, f) => a + (f.dir ? 0 : f.size), 0);
-  box.innerHTML = ui.files.map((f, i) => `<div class="file"><span>${f.dir ? '📁' : '📄'}</span><span class="n" title="${esc(f.path)}">${esc(f.name)}</span><span class="s num">${f.dir ? 'thư mục' : fmtSize(f.size)}</span><button class="x" aria-label="Bỏ ${esc(f.name)}" onclick="ui.files.splice(${i},1);renderFiles()">×</button></div>`).join('')
-    + (total ? `<div class="total">Tổng ${fmtSize(total)}${ui.files.some(f => f.dir) ? ' cộng thư mục' : ''}</div>` : '') + add;
+  const total = ui.files.reduce((a, f) => a + (f.size || 0), 0);
+  const sizeOf = f => !f.dir ? fmtSize(f.size) : f.calc ? 'đang tính…' : f.unknown ? 'thư mục' : `${f.partial ? 'hơn ' : ''}${fmtSize(f.size)}, ${f.count} file`;
+  const rough = ui.files.some(f => f.dir && (f.calc || f.partial || f.unknown));
+  box.innerHTML = ui.files.map((f, i) => `<div class="file"><span>${f.dir ? '📁' : '📄'}</span><span class="n" title="${esc(f.path)}">${esc(f.name)}</span><span class="s num${f.calc ? ' calc' : ''}">${sizeOf(f)}</span><button class="x" aria-label="Bỏ ${esc(f.name)}" onclick="ui.files.splice(${i},1);renderFiles()">×</button></div>`).join('')
+    + (total ? `<div class="total">Tổng ${rough ? 'ít nhất ' : ''}${fmtSize(total)}. Relay chỉ nhận phòng nhỏ hơn bộ đệm đĩa của nó.</div>` : '') + add;
 }
 async function start(kind) {
   const err = $('err-' + kind); err.textContent = '';
@@ -396,6 +446,7 @@ async function start(kind) {
     body.files = ui.files.map(f => f.path).join('\n');
     body.receivers = +$('receivers').value || 1;
     body.route = document.querySelector('input[name=route]:checked').value;
+    body.approve = $('approve').checked; localStorage.approve = body.approve ? '1' : '';
   } else {
     if (!$('out').value.trim()) { err.textContent = 'Chọn thư mục để lưu file.'; return; }
     body.name = $('name').value; body.out = $('out').value;
@@ -406,28 +457,34 @@ async function start(kind) {
 }
 
 /* ---------- picker ---------- */
-const pk = { mode:'files', dir:'', parent:'', entries:[], sel:new Set() };
+// back: the folders seen before this one, for the Back button ('' = drive list).
+const pk = { mode:'files', dir:'', parent:'', entries:[], sel:new Set(), back:[] };
 function openPicker(mode) {
-  pk.mode = mode;
+  pk.mode = mode; pk.back = []; pk.dir = null; // null: nothing seen yet in this dialog
   $('pk-title').textContent = mode === 'files' ? 'Chọn file hoặc thư mục để gửi' : 'Chọn thư mục lưu';
   $('picker').classList.add('on');
   browse(mode === 'out' ? ($('out').value || localStorage.pkdir || '') : (localStorage.pkdir || ''));
 }
 function closePicker() { $('picker').classList.remove('on'); }
-async function browse(dir) {
+async function browse(dir, goingBack) {
   try {
     const r = await api('/api/browse?dir=' + encodeURIComponent(dir || ''));
+    if (!goingBack && pk.dir !== null && pk.dir !== r.dir) pk.back.push(pk.dir);
     Object.assign(pk, { dir:r.dir, parent:r.parent, entries:r.entries, sel:new Set() });
     if (r.dir) localStorage.pkdir = r.dir;
-    $('pk-dir').value = r.dir; $('pk-up').disabled = !r.dir;
+    $('pk-dir').value = r.dir; $('pk-back').disabled = !pk.back.length;
     renderPicker();
-  } catch (e) { toast(e.message); if (dir) browse(''); }
+  } catch (e) { toast(e.message); if (dir) browse('', goingBack); }
 }
+function pickerUp() { if (pk.dir) return browse(pk.parent); }
+function pickerBack() { if (pk.back.length) return browse(pk.back.pop(), true); }
 function renderPicker() {
   const items = pk.mode === 'out' ? pk.entries.filter(e => e.dir) : pk.entries;
   const list = $('pk-list');
-  list.innerHTML = items.length ? items.map((e, i) => `<div class="ent${pk.sel.has(e.path) ? ' sel' : ''}" data-i="${i}" tabindex="0"><span>${e.dir ? '📁' : '📄'}</span><span class="n">${esc(e.name)}</span><span class="s">${e.dir ? '' : fmtSize(e.size)}</span></div>`).join('')
-    : `<div class="ent" style="cursor:default;color:var(--faint)">Thư mục trống</div>`;
+  // A ".." row as in a file manager: the way up is in the list itself.
+  const up = pk.dir ? `<div class="ent up" tabindex="0" onclick="pickerUp()" onkeydown="if(event.key==='Enter')pickerUp()" title="${esc(pk.parent || 'Danh sách ổ đĩa')}"><span>↰</span><span class="n">.. (thư mục cha)</span><span class="s"></span></div>` : '';
+  list.innerHTML = up + (items.length ? items.map((e, i) => `<div class="ent${pk.sel.has(e.path) ? ' sel' : ''}" data-i="${i}" tabindex="0"><span>${e.dir ? '📁' : '📄'}</span><span class="n">${esc(e.name)}</span><span class="s">${e.dir ? '' : fmtSize(e.size)}</span></div>`).join('')
+    : `<div class="ent" style="cursor:default;color:var(--faint)">Thư mục trống</div>`);
   list.querySelectorAll('.ent[data-i]').forEach(el => {
     const e = items[+el.dataset.i];
     const act = () => {
@@ -444,8 +501,16 @@ function renderPicker() {
 }
 function pickerOk() {
   if (pk.mode === 'out') $('out').value = pk.dir;
-  else for (const e of pk.entries) if (pk.sel.has(e.path) && !ui.files.some(f => f.path === e.path)) ui.files.push(e);
+  else for (const e of pk.entries) if (pk.sel.has(e.path) && !ui.files.some(f => f.path === e.path)) { const f = { ...e }; ui.files.push(f); if (f.dir) sizeFolder(f); }
   renderFiles(); closePicker();
+}
+// sizeFolder fills in a folder's size, so the total shown before sending
+// counts folders too (the relay refuses what is larger than its buffer).
+async function sizeFolder(f) {
+  f.calc = true;
+  try { const r = await api('/api/size?path=' + encodeURIComponent(f.path)); f.size = r.size; f.count = r.files; f.partial = !r.complete; }
+  catch { f.size = 0; f.unknown = true; }
+  f.calc = false; renderFiles();
 }
 
 /* ---------- reading croc's output ---------- */
@@ -477,7 +542,7 @@ function parseSend(lines, times) {
       else ev(i, `${p.name || p.addr} đã vào và xác thực xong`, '');
       if (p.state === 'auth') p.state = 'wait';
     }
-    else if ((m = /^\[(\d+)\] (.+?) bị loại: (.*)$/.exec(ln))) { const p = P(m[1]); Object.assign(p, splitLabel(m[2])); p.state = 'rejected'; p.why = m[3]; ev(i, `Từ chối ${p.name || p.addr}: ${m[3]}`, 'bad'); }
+    else if ((m = /^\[(\d+)\] (.+?) bị loại: (.*)$/.exec(ln))) { const p = P(m[1]); Object.assign(p, splitLabel(m[2])); p.state = 'rejected'; p.why = whyVI(m[3]); ev(i, `Từ chối ${p.name || p.addr}: ${p.why}`, 'bad'); }
     else if ((m = /^\[(\d+)\] (.+?) chuyển sang (.+?) ở (\d+)%[:\s(]*(.*?)[)\s]*$/.exec(ln))) {
       const p = P(m[1]); const to1 = /1-1/.test(m[3]); p.route = to1 ? '1-1' : 'hub'; p.moved = true; p.why = whyText(m[5]); p.state = 'run';
       ev(i, `${p.name || p.addr} chuyển sang ${to1 ? 'croc 1-1' : 'relay'} ở ${m[4]}%${m[5] ? ' (' + whyText(m[5]) + ')' : ''}`, to1 ? 'p2p' : 'hub');
@@ -488,17 +553,17 @@ function parseSend(lines, times) {
       ev(i, `${p.name} nhận xong qua ${/1-1/.test(m[3]) ? 'croc 1-1' : 'relay'}, ${m[6]} Mbit/s`, 'ok');
     }
     else if ((m = /^\[(\d+)\] (.+?) rời đi trước khi sẵn sàng/.exec(ln))) { const p = P(m[1]); p.state = 'gone'; }
-    else if (/ \| |^\[\d+\] \S+ (hub|1-1\S*) \d+% |^\[\d+\] \S+ (chờ bắt đầu|xong|lỗi|mất kết nối)$/.test(ln) && /^\[\d+\]|^đã tải lên/.test(ln)) {
+    else if (/ \| |^\[\d+\] .+ (hub|1-1\S*) \d+% |^\[\d+\] .+ (chờ bắt đầu|xong|lỗi|mất kết nối)$/.test(ln) && /^\[\d+\]|^đã tải lên/.test(ln)) {
       for (const part of ln.split(' | ')) {
         if (part.trim() === 'đã tải lên') { if (!s.uploaded) ev(i, 'Relay đã giữ đủ file trên đĩa; người gửi không phải tải thêm', 'hub'); s.uploaded = true; continue; }
-        if ((m = /^\[(\d+)\] (\S+) (\S+) (\d+)% ([\d.]+) MB\/s$/.exec(part))) { const p = P(m[1]); p.name ||= m[2]; if (/1-1/.test(m[3])) p.route = m[3]; else p.route = 'hub'; p.pct = +m[4]; p.speed = (+m[5] * 8).toFixed(1); if (p.state !== 'done') p.state = 'run'; }
-        else if ((m = /^\[(\d+)\] (\S+) chờ bắt đầu$/.exec(part))) { const p = P(m[1]); p.name ||= m[2]; if (p.state === 'auth') p.state = 'wait'; }
-        else if ((m = /^\[(\d+)\] (\S+) xong$/.exec(part))) { const p = P(m[1]); p.state = 'done'; p.pct = 100; }
-        else if ((m = /^\[(\d+)\] (\S+) lỗi$/.exec(part))) { P(m[1]).state = 'failed'; }
-        else if ((m = /^\[(\d+)\] (\S+) mất kết nối$/.exec(part))) { P(m[1]).state = 'left'; }
+        if ((m = /^\[(\d+)\] (.+) (hub|1-1\S*) (\d+)% ([\d.]+) MB\/s$/.exec(part))) { const p = P(m[1]); p.name ||= m[2]; if (/1-1/.test(m[3])) p.route = m[3]; else p.route = 'hub'; p.pct = +m[4]; p.speed = (+m[5] * 8).toFixed(1); if (p.state !== 'done') p.state = 'run'; }
+        else if ((m = /^\[(\d+)\] (.+) chờ bắt đầu$/.exec(part))) { const p = P(m[1]); p.name ||= m[2]; if (p.state === 'auth') p.state = 'wait'; }
+        else if ((m = /^\[(\d+)\] (.+) xong$/.exec(part))) { const p = P(m[1]); p.state = 'done'; p.pct = 100; }
+        else if ((m = /^\[(\d+)\] (.+) lỗi$/.exec(part))) { P(m[1]).state = 'failed'; }
+        else if ((m = /^\[(\d+)\] (.+) mất kết nối$/.exec(part))) { P(m[1]).state = 'left'; }
       }
     }
-    else if ((m = /^\[(\d+)\] (\S+(?: \([^()]+\))?) (.+?) ở (\d+)%/.exec(ln))) { const p = P(m[1]); const l = splitLabel(m[2]); p.name ||= l.name; p.addr ||= l.addr; p.state = /mất|rời/.test(m[3]) ? 'left' : 'failed'; p.pct = +m[4]; p.why = /^(mất kết nối|lỗi)$/.test(m[3]) ? '' : m[3]; ev(i, `${p.name || p.addr} ${m[3]} ở ${m[4]}%`, 'bad'); }
+    else if ((m = /^\[(\d+)\] (.+?) (lỗi: .*|mất kết nối) ở (\d+)%$/.exec(ln))) { const p = P(m[1]); const l = splitLabel(m[2]); p.name ||= l.name; p.addr ||= l.addr; p.state = /mất|rời/.test(m[3]) ? 'left' : 'failed'; p.pct = +m[4]; p.why = /^(mất kết nối|lỗi)$/.test(m[3]) ? '' : whyVI(m[3].replace(/^lỗi: /, '')); ev(i, p.why ? `${p.name || p.addr} lỗi ở ${m[4]}%: ${p.why}` : `${p.name || p.addr} ${m[3]} ở ${m[4]}%`, 'bad'); }
     else if (/^Tóm tắt:/.test(ln)) s.summary = ln.replace(/^Tóm tắt:\s*/, '');
     else if ((m = /^bench: role=send-peer id=(\d+) name=(\S*) route=(\S+) path=(\S+) bytes=(\d+) seconds=([\d.]+) mbps=([\d.]+) result=(\S+)/.exec(ln))) {
       const p = P(m[1]); p.name ||= m[2]; if (m[3] === 'direct') p.route = '1-1' + (m[4] !== '-' ? '/' + m[4] : ''); p.speed = m[7]; p.secs = m[6];
@@ -508,16 +573,37 @@ function parseSend(lines, times) {
       s.bench = { n:+m[1], done:+m[2], bytes:+m[3], uploaded:+m[4], ratio:m[5], secs:m[6], mbps:m[7] };
       ev(i, `Kết thúc: ${m[2]}/${m[1]} người xong, tải lên ${m[5]}× dung lượng file`, +m[2] === +m[1] ? 'ok' : 'warn');
     }
+    // A refusal shows as croc's own "bị loại" line just after.
+    else if ((m = APPROVED.exec(ln))) { if (m[2] === 'cho nhận') { const a = askWho(m[1]); ev(i, `Đã cho ${a.name}${a.addr ? ' (' + a.addr + ')' : ''} nhận file`, 'ok'); } }
     else if (!/^\$ |^Multi-send code|^\s|^\[kết thúc|^bench:/.test(ln)) s.error = errText(ln);
   });
   return s;
 }
+// croc --approve asks "Cho "an" (1.2.3.4) nhận file? (y/N)"; main.go logs
+// the question with " → cho nhận" or " → từ chối" once answered.
+const APPROVED = /^(.*\(y\/N\)) → (cho nhận|từ chối)$/;
+function askWho(q) {
+  const m = /^Cho "((?:[^"\\]|\\.)*)" \((.*)\) nhận file\? \(y\/N\)$/.exec(q || '');
+  if (!m) return { name: q || '', addr: '' };
+  let name = m[1]; try { name = JSON.parse('"' + m[1] + '"'); } catch {}
+  return { name: name || 'Người nhận không đặt tên', addr: m[2] };
+}
+function approveHTML(j) {
+  const a = askWho(j.prompt);
+  return `<div class="callout ask top" role="alert"><span class="grow"><b>${esc(a.name)}</b>${a.addr ? ' (' + esc(a.addr) + ')' : ''} đã nhập đúng code và muốn nhận file.</span>
+    <button class="btn sm" onclick="answer(${j.id}, false)">Từ chối</button><button class="btn sm" style="background:var(--ink);border-color:var(--ink);color:#fff" onclick="answer(${j.id}, true)">Cho nhận</button></div>`;
+}
+async function answer(id, yes) {
+  try { await api(`/api/jobs/${id}/answer`, { method:'POST', body: JSON.stringify({ yes }) }); } catch (e) { toast(e.message); }
+  tick();
+}
 
 function parseRecv(lines, times) {
-  const s = { state:'connect', file:'', pct:0, done:0, size:0, route:'hub', resumed:0, resumedTxt:'', speed:'', saved:[], error:'', events:[], senderGone:false };
+  const s = { state:'connect', file:'', pct:0, done:0, size:0, route:'hub', resumed:0, resumedTxt:'', speed:'', saved:[], error:'', other:'', events:[], senderGone:false };
   const ev = (i, text, cls) => s.events.push({ t: times[i] || 0, text, cls });
   lines.forEach((ln, i) => {
     let m;
+    const prevOther = s.other; s.other = '';
     if (/^Đang chờ người gửi/.test(ln)) { s.state = 'connect'; }
     else if (/^Đã vào phòng/.test(ln)) { s.state = 'wait'; ev(i, 'Đã vào phòng và xác thực với người gửi', ''); }
     else if ((m = /^(.+): (\d+)% \((\d+) \/ (\d+) bytes\)$/.exec(ln))) { if (s.state !== 'run') ev(i, 'Bắt đầu nhận ' + m[1], s.route === 'hub' ? 'hub' : 'p2p'); s.state = 'run'; s.file = m[1]; s.pct = +m[2]; s.done = +m[3]; s.size = +m[4]; }
@@ -535,9 +621,13 @@ function parseRecv(lines, times) {
       if (s.size) { s.done = Math.min(s.size, s.resumed + s.total); s.pct = Math.floor(s.done * 100 / s.size); }
       if (m[7] === 'done') { s.state = 'done'; s.pct = 100; ev(i, `Nhận xong, ${m[6]} Mbit/s`, 'ok'); }
     }
-    else if (/sender left|người gửi đã rời|người gửi rời/i.test(ln)) { s.senderGone = true; ev(i, 'Người gửi đã rời phòng; file dở được giữ lại', 'bad'); }
-    else if ((m = /^session rejected: (\S+)/.exec(ln))) { s.error = m[1] === 'locked' ? 'Phòng đã đủ người nhận, người gửi từ chối thêm người.' : 'Người gửi từ chối: ' + m[1]; ev(i, s.error, 'bad'); }
-    else if (!/^\$ |^\[kết thúc|^bench:/.test(ln) && /error|rejected|lỗi|không thể|thất bại|locked|refused|wrong|sai|password|forcibly closed|connection reset|^hub:/i.test(ln)) { s.error = errText(ln); }
+    else if (/sender-gone/i.test(ln)) { s.senderGone = true; s.error = errText(ln); ev(i, 'Người gửi đã rời phòng; file dở được giữ lại', 'bad'); }
+    else if (/session rejected: /.test(ln)) { s.error = errText(ln); ev(i, s.error, 'bad'); }
+    else if (/^\$ |^\[kết thúc|^bench:/.test(ln)) s.other = prevOther;
+    else if (/error|rejected|lỗi|không thể|thất bại|locked|refused|wrong|password|forcibly closed|connection reset|^hub:/i.test(ln)) { s.error = errText(ln); s.other = ''; }
+    // Anything else is a line this page does not know, such as a new error:
+    // the last one is shown if croc fails without a known error.
+    else s.other = ln;
   });
   return s;
 }
@@ -624,6 +714,8 @@ function renderSend(j, v) {
   const [stTxt, stCls] = sessionState(j, done >= (j.want || 1) ? 'Đã gửi xong' : 'Đã kết thúc');
   const relayArg = j.relay ? ` --relay ${j.relay}` : '';
   const cmd = `croc${relayArg} --out <thư mục> --multi`;
+  const failed = !j.running && j.exit !== 0 && !j.stopped;
+  const failMsg = s.error || 'croc dừng với mã lỗi ' + j.exit + '. Xem nhật ký croc bên dưới.';
   const uploadTxt = s.bench ? s.bench.ratio + '×' : s.uploaded ? (peers.some(p => isP2P(p.route)) ? '1 lần + 1-1' : '1 lần') : j.running ? 'đang tải' : '–';
   const rows = peers.map(p => {
     const [t, c] = stateMap[p.state] || [p.state, 'idle'];
@@ -643,7 +735,9 @@ function renderSend(j, v) {
       <span class="state ${stCls}">${stTxt}</span>
       ${j.running ? `<button class="btn sm stop" onclick="stopJob(${j.id})">Dừng gửi</button>` : ''}
     </div>
-    ${j.running ? `<div class="share"><span class="code">${esc(j.code)}</span><button class="btn sm" onclick='copy(${attr(j.code)},"Đã copy code")'>Copy code</button><button class="btn sm" onclick='copy(${attr("CROC_SECRET=" + j.code + " " + cmd)},"Đã copy lệnh")'>Copy lệnh nhận</button><span class="grow">Gửi code này cho người nhận${j.relay ? ', kèm relay ' + esc(j.relay) : ''}. Họ mở tab Nhận và dán vào.</span></div>` : ''}
+    ${failed ? `<div class="callout bad top" role="alert"><span class="grow">${esc(failMsg)}</span></div>` : ''}
+    ${j.prompt ? approveHTML(j) : ''}
+    ${failed && !s.total ? '' : `${j.running ? `<div class="share"><span class="code">${esc(j.code)}</span><button class="btn sm" onclick='copy(${attr(j.code)},"Đã copy code")'>Copy code</button><button class="btn sm" onclick='copy(${attr("CROC_SECRET=" + j.code + " " + cmd)},"Đã copy lệnh")'>Copy lệnh nhận</button><span class="grow">Gửi code này cho người nhận${j.relay ? ', kèm relay ' + esc(j.relay) : ''}. Họ mở tab Nhận và dán vào.</span></div>` : ''}
     <div class="figures">
       <div><div class="v">${done}<span style="color:var(--faint)"> / ${j.want || '?'}</span></div><div class="k">người nhận xong</div></div>
       <div><div class="v">${uploadTxt}</div><div class="k">người gửi tải lên relay</div></div>
@@ -652,11 +746,10 @@ function renderSend(j, v) {
     </div>
     <div class="room">${roomSVG(j, s, peers)}</div>
     <div class="legend"><span><i style="background:var(--hub)"></i>nhận từ bộ đệm của relay</span><span><i style="background:var(--p2p)"></i>croc 1-1, không qua relay của nhóm</span><span><i style="background:var(--line-2)"></i>chưa có dữ liệu</span><span><i style="background:var(--bad)"></i>lỗi hoặc mất kết nối</span></div>
-    ${s.error && !j.running && j.exit !== 0 && !j.stopped ? `<div class="callout bad"><span class="grow">${esc(s.error)}</span></div>` : ''}
     <div class="split">
       <div><h4>Người nhận</h4>${peers.length ? `<table class="rx"><thead><tr><th>Tên</th><th>Đường đi</th><th style="width:30%">Tiến độ</th><th>Tốc độ</th><th>Trạng thái</th></tr></thead><tbody>${rows}</tbody></table>` : `<ol class="events"><li class="none">Chưa ai vào. Gửi code cho người nhận; dữ liệu đã được tải lên relay trong lúc chờ.</li></ol>`}</div>
       <div><h4>Diễn biến</h4>${eventsHTML(s.events)}</div>
-    </div>`;
+    </div>`}`;
 }
 const shortPath = p => { const parts = String(p || '').split(/[\\/]/).filter(Boolean); return parts.length > 3 ? parts[0] + '\\…\\' + parts.slice(-2).join('\\') : p; };
 const routeLabel = r => ({ auto:'Tự động chọn đường', hub:'Chỉ qua relay', direct:'Croc 1-1 cho mọi người' }[r] || 'Tự động chọn đường');
@@ -671,6 +764,9 @@ function renderRecv(j, v) {
   const pct = st === 'done' ? 100 : s.pct;
   const oldPct = s.size && s.resumed ? Math.min(100, s.resumed / s.size * 100) : 0;
   const fillCls = st === 'failed' ? 'bad' : (st === 'run' || st === 'done') ? (p2p ? 'p2p' : '') : 'idle';
+  // croc prints its error last; a line this page does not know is still shown.
+  const failMsg = (s.other && errText(s.other)) || s.error || (s.senderGone ? 'Người gửi đã rời phòng.' : 'croc dừng với mã lỗi ' + j.exit + '. Xem nhật ký croc bên dưới.');
+  const endMsg = st === 'failed' ? failMsg : (s.error || 'Đã dừng giữa chừng.');
   return `
     <div class="sess-head">
       <div class="kind recv"><svg width="18" height="18" viewBox="0 0 16 16"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
@@ -684,7 +780,7 @@ function renderRecv(j, v) {
       <div class="facts">
         <div><span>Đường đi </span><span class="tag ${p2p ? 'p2p' : 'hub'}">${esc(routeName(s.route))}</span></div>
         ${s.resumed ? `<div><span>Có sẵn từ lần trước </span><b>${fmtSize(s.resumed)}</b></div>` : ''}
-        ${s.speed ? `<div><span>Tốc độ </span><b>${esc(s.speed)} Mbit/s</b></div>` : ''}
+        ${s.speed && +s.speed > 0 ? `<div><span>Tốc độ </span><b>${esc(s.speed)} Mbit/s</b></div>` : ''}
         ${s.secs ? `<div><span>Thời gian </span><b>${esc(s.secs)} s</b></div>` : ''}
         <div><span>Code </span><b>${esc(j.code)}</b></div>
       </div>
@@ -692,8 +788,8 @@ function renderRecv(j, v) {
     </div>
     ${j.running && st === 'connect' && j.elapsedMs > 10000 ? `<div class="callout warn"><span class="grow">Chưa thấy người gửi nào dùng code này trên relay ${esc(j.relay || '')}. Kiểm tra code, relay và mật khẩu relay giống người gửi. Nếu người gửi đã gửi xong cho đủ người, phòng đã đóng: nhờ họ gửi lại.</span></div>` : ''}
     ${s.saved.length ? `<div class="callout ok"><span class="grow">Đã lưu <code>${esc(s.saved[s.saved.length - 1])}</code>${s.saved.length > 1 ? ' và ' + (s.saved.length - 1) + ' file khác' : ''}</span><button class="btn sm" onclick='openPath(${attr(s.saved[s.saved.length - 1])})'>Mở thư mục</button></div>` : ''}
-    ${(st === 'failed' || st === 'stopped') && later ? `<div class="callout warn"><span class="grow">${esc(s.error || 'Đã dừng giữa chừng.')} Phần đã nhận được dùng lại ở phiên nhận sau.</span></div>` : ''}
-    ${(st === 'failed' || st === 'stopped') && !later ? `<div class="callout ${st === 'failed' ? 'bad' : 'warn'}"><span class="grow">${esc(s.error || (s.senderGone ? 'Người gửi đã rời phòng.' : 'Đã dừng giữa chừng.'))}${(s.done || s.pct) ? ' Phần đã nhận vẫn còn trong thư mục; nhận lại để tải tiếp.' : ''}</span><button class="btn sm" onclick="again(${j.id})">${(s.done || s.pct) ? 'Nhận tiếp' : 'Thử lại'}</button></div>` : ''}
+    ${(st === 'failed' || st === 'stopped') && later ? `<div class="callout warn"><span class="grow">${esc(endMsg)} Phần đã nhận được dùng lại ở phiên nhận sau.</span></div>` : ''}
+    ${(st === 'failed' || st === 'stopped') && !later ? `<div class="callout ${st === 'failed' ? 'bad' : 'warn'}"><span class="grow">${esc(endMsg)}${(s.done || s.pct) ? ' Phần đã nhận vẫn còn trong thư mục; nhận lại để tải tiếp.' : ''}</span><button class="btn sm" onclick="again(${j.id})">${(s.done || s.pct) ? 'Nhận tiếp' : 'Thử lại'}</button></div>` : ''}
 `;
 }
 
@@ -738,6 +834,12 @@ function renderSession(j) {
   body.querySelectorAll('ol.events').forEach((o, i) => { if (scrolls[i]) o.scrollTop = scrolls[i]; });
   const evs = v.el.querySelector(':scope > details .evs');
   if (evs) evs.innerHTML = eventsHTML(parseRecv(v.lines, v.times).events);
+  // A failed session opens its croc log once, so the cause is in view.
+  if (!j.running && j.exit !== 0 && !j.stopped && !v.logOpened) {
+    v.logOpened = true;
+    const d = v.el.querySelector(':scope > details.raw'); d.open = true;
+    const p = d.querySelector('pre'); p.textContent = v.lines.join('\n'); p.scrollTop = p.scrollHeight;
+  }
   const pre = v.el.querySelector(':scope > details pre');
   const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
   pre.textContent = v.lines.join('\n');
@@ -770,6 +872,8 @@ async function tick() {
   try {
     const jobs = await api('/api/jobs');
     $('conn').innerHTML = `<span class="led"></span><span title="${esc(ui.croc)}">Sẵn sàng${jobs.some(j => j.running) ? ', ' + jobs.filter(j => j.running).length + ' phiên đang chạy' : ''}</span>`;
+    const asking = jobs.filter(j => j.prompt).length;
+    document.title = (asking ? `(${asking} chờ duyệt) ` : '') + 'croc multi-send';
     let added = false;
     for (const j of jobs) {
       const v = sessions[j.id];
@@ -792,7 +896,11 @@ async function tick() {
   $('relay').value = localStorage.relay || DEFAULT_RELAY; $('pass').value = localStorage.pass || '';
   $('out').value = localStorage.out || '';
   $('name').value = localStorage.name || '';
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closePicker(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closePicker();
+    if (e.key === 'Backspace' && $('picker').classList.contains('on') && e.target.tagName !== 'INPUT') { e.preventDefault(); pickerBack(); }
+  });
+  $('approve').checked = localStorage.approve === '1';
   try { const i = await api('/api/info'); ui.croc = i.croc; $('code').value = i.code; if (i.os !== 'windows') $('out').placeholder = '~/Downloads/croc'; } catch {}
   tick();
 })();
