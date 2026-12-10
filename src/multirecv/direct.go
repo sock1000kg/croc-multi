@@ -31,6 +31,9 @@ type DirectFunc func(ctx context.Context, secret, outDir string, onStatus func(p
 const (
 	directRetries    = 3
 	directRetryDelay = 2 * time.Second
+	// directProgressEvery is how often the receiver reports progress while
+	// croc 1-1 runs: multidirect reads the child's status file every second.
+	directProgressEvery = time.Second
 )
 
 // errNoDirect is the result of a "direct" when no DirectFunc is set: the

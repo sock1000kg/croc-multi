@@ -380,6 +380,79 @@ func TestDirectReportsPath(t *testing.T) {
 	}
 }
 
+// While croc 1-1 runs the receiver reports progress from the child's bytes,
+// added to what the hub wrote before the switch, and 100% when it succeeds.
+func TestDirectReportsProgress(t *testing.T) {
+	f := newResumeFixture(t)
+	f.session.DoneToken = []byte("token")
+	dir := t.TempDir()
+	stream := newChanStream()
+	type point struct{ bytes, total int64 }
+	points := make(chan point, 64)
+	progress := func(b, total int64) { points <- point{b, total} }
+	total := f.session.TotalSize
+	mid := make(chan struct{})
+	cfg := receiveConfig{retryDelay: time.Millisecond, progressEvery: 5 * time.Millisecond}
+	cfg.direct = func(ctx context.Context, secret, out string, onStatus func(string, int64)) error {
+		onStatus("lan", 7)
+		<-mid
+		for i, file := range f.session.Files {
+			p := filepath.Join(out, filepath.FromSlash(file.Path))
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(p, f.data[i], 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := receiveStream(t.Context(), stream, dir, f.session, progress, cfg)
+		result <- err
+	}()
+	stream.expect(t, multiwire.ControlReady)
+	records := f.records()
+	stream.feed(records[:2])
+	var hub int64
+	for hub == 0 {
+		select {
+		case p := <-points:
+			hub = p.bytes
+		case <-time.After(5 * time.Second):
+			t.Fatal("no progress from the hub")
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // let both chunks land before the switch
+	for len(points) > 0 {
+		hub = (<-points).bytes
+	}
+	stream.ctrl <- multiwire.Control{Type: multiwire.ControlDirect, Secret: "s"}
+	want := hub + 7
+	for {
+		p := <-points
+		if p.bytes == want && p.total == total {
+			break
+		}
+		if p.bytes > want {
+			t.Fatalf("progress %d, want %d (hub) + 7 (croc 1-1)", p.bytes, hub)
+		}
+	}
+	close(mid)
+	stream.expect(t, multiwire.ControlDone)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	var last point
+	for len(points) > 0 {
+		last = <-points
+	}
+	if last != (point{total, total}) {
+		t.Fatalf("last progress %+v, want %d of %d", last, total, total)
+	}
+}
+
 // A sender's reject after "ready" (all slots taken) ends the run with the
 // reason, whether it arrives before or after the kick closes the link, and a
 // receiver with nothing on disk leaves no placeholder or sidecar behind.
