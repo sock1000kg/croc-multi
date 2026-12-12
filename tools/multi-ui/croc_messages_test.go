@@ -43,6 +43,7 @@ var crocMessages = map[string][]string{
 	},
 	"src/multirecv/client.go": {
 		"Đang chờ người gửi",
+		"Đã gặp người gửi",
 		"Đã vào phòng",
 		`"Nối tiếp: đã có sẵn " + formatBytes(stats.Resumed) + " từ lần trước"`,
 		"Đã nhận xong qua croc 1-1",

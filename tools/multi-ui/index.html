@@ -605,6 +605,9 @@ function parseRecv(lines, times) {
     let m;
     const prevOther = s.other; s.other = '';
     if (/^Đang chờ người gửi/.test(ln)) { s.state = 'connect'; }
+    // The sender is in the room; with --approve it answers only once a
+    // person clicks, so a long wait here means "waiting for approval".
+    else if (/^Đã gặp người gửi/.test(ln)) { s.state = 'auth'; s.authAt = times[i] || 0; ev(i, 'Đã gặp người gửi, đang xác thực code', ''); }
     else if (/^Đã vào phòng/.test(ln)) { s.state = 'wait'; ev(i, 'Đã vào phòng và xác thực với người gửi', ''); }
     else if ((m = /^(.+): (\d+)% \((\d+) \/ (\d+) bytes\)$/.exec(ln))) { if (s.state !== 'run') ev(i, 'Bắt đầu nhận ' + m[1], s.route === 'hub' ? 'hub' : 'p2p'); s.state = 'run'; s.file = m[1]; s.pct = +m[2]; s.done = +m[3]; s.size = +m[4]; }
     else if ((m = /^Nối tiếp: đã có sẵn (.+?) từ/.exec(ln))) { s.resumedTxt = m[1]; s.resumed = parseSize(m[1]); ev(i, `Tải tiếp: đã có sẵn ${m[1]} từ lần trước`, 'warn'); }
@@ -655,7 +658,7 @@ function roomSVG(j, s, peers) {
     }
     const p2p = isP2P(p.route), done = p.state === 'done', bad = ['failed','left','rejected','gone'].includes(p.state);
     const active = live && p.state === 'run';
-    const cls = bad ? 'bad' : (p.state === 'wait' || p.state === 'auth') ? 'idle' : (p2p ? 'p2p' : 'hub') + (active ? ' flow' : '');
+    const cls = bad ? 'bad' : (p.state === 'wait' || p.state === 'auth' || p.state === 'ask') ? 'idle' : (p2p ? 'p2p' : 'hub') + (active ? ' flow' : '');
     if (p2p) {
       // croc 1-1 bypasses the relay: an arc from the sender straight to the receiver
       const top = y <= cy;
@@ -691,7 +694,7 @@ function roomSVG(j, s, peers) {
 }
 
 const stateMap = {
-  auth:['Đang xác thực','idle'], wait:['Chờ dữ liệu','idle'], run:['Đang nhận','run'], done:['Xong','ok'],
+  auth:['Đang xác thực','idle'], ask:['Chờ bạn duyệt','idle'], wait:['Chờ dữ liệu','idle'], run:['Đang nhận','run'], done:['Xong','ok'],
   failed:['Lỗi','bad'], left:['Mất kết nối','bad'], rejected:['Bị từ chối','bad'], gone:['Rời đi','bad'],
 };
 const stateWord = st => (stateMap[st] || [st])[0];
@@ -709,6 +712,13 @@ function eventsHTML(events) {
 function renderSend(j, v) {
   const s = parseSend(v.lines, v.times);
   const peers = s.order.map(id => s.peers[id]).filter(p => !p.replaced && p.state !== 'gone');
+  // The open --approve question names one receiver still authenticating:
+  // show that row as waiting for this user, with the name it asked for.
+  if (j.prompt) {
+    const a = askWho(j.prompt);
+    const p = peers.find(p => p.state === 'auth' && p.addr === a.addr) || peers.find(p => p.state === 'auth');
+    if (p) { p.state = 'ask'; p.name ||= a.name; }
+  }
   const done = peers.filter(p => p.state === 'done').length;
   const onP2P = peers.filter(p => isP2P(p.route)).length;
   const [stTxt, stCls] = sessionState(j, done >= (j.want || 1) ? 'Đã gửi xong' : 'Đã kết thúc');
@@ -759,7 +769,9 @@ function renderRecv(j, v) {
   const st = !j.running ? (j.exit === 0 ? 'done' : j.stopped ? 'stopped' : 'failed') : s.state;
   const [stTxt, stCls] = sessionState(j, 'Đã nhận xong');
   const p2p = isP2P(s.route);
-  const head = { connect:'Đang tìm người gửi', wait:'Đã vào phòng, chờ dữ liệu', run: p2p ? 'Đang nhận qua croc 1-1' : 'Đang nhận', done:'Đã nhận xong', failed:'Chưa nhận xong', stopped:'Đã dừng' }[st];
+  // Checking the code takes under a second; longer means the sender must approve.
+  const approving = st === 'auth' && j.elapsedMs - (s.authAt || 0) > 3000;
+  const head = { connect:'Đang tìm người gửi', auth: approving ? 'Đang chờ người gửi cho nhận' : 'Đã gặp người gửi, đang xác thực code', wait:'Đã vào phòng, chờ dữ liệu', run: p2p ? 'Đang nhận qua croc 1-1' : 'Đang nhận', done:'Đã nhận xong', failed:'Chưa nhận xong', stopped:'Đã dừng' }[st];
   const later = Object.values(sessions).some(x => x.job.kind === 'recv' && x.job.id > j.id && x.job.out === j.out);
   const pct = st === 'done' ? 100 : s.pct;
   const oldPct = s.size && s.resumed ? Math.min(100, s.resumed / s.size * 100) : 0;
@@ -787,6 +799,7 @@ function renderRecv(j, v) {
       ${st === 'run' && p2p && !s.pct ? `<div style="margin-top:8px;font-size:12.5px;color:var(--mute)">Croc 1-1 không báo tiến độ về đây; người gửi thấy tiến độ của bạn trên máy họ.</div>` : ''}
     </div>
     ${j.running && st === 'connect' && j.elapsedMs > 10000 ? `<div class="callout warn"><span class="grow">Chưa thấy người gửi nào dùng code này trên relay ${esc(j.relay || '')}. Kiểm tra code, relay và mật khẩu relay giống người gửi. Nếu người gửi đã gửi xong cho đủ người, phòng đã đóng: nhờ họ gửi lại.</span></div>` : ''}
+    ${j.running && approving ? `<div class="callout ask"><span class="grow">Người gửi đã thấy bạn. Họ đang bật chế độ duyệt từng người nhận nên bạn cần chờ họ bấm <b>Cho nhận</b>. Nếu chờ lâu, hãy nhắn người gửi.</span></div>` : ''}
     ${s.saved.length ? `<div class="callout ok"><span class="grow">Đã lưu <code>${esc(s.saved[s.saved.length - 1])}</code>${s.saved.length > 1 ? ' và ' + (s.saved.length - 1) + ' file khác' : ''}</span><button class="btn sm" onclick='openPath(${attr(s.saved[s.saved.length - 1])})'>Mở thư mục</button></div>` : ''}
     ${(st === 'failed' || st === 'stopped') && later ? `<div class="callout warn"><span class="grow">${esc(endMsg)} Phần đã nhận được dùng lại ở phiên nhận sau.</span></div>` : ''}
     ${(st === 'failed' || st === 'stopped') && !later ? `<div class="callout ${st === 'failed' ? 'bad' : 'warn'}"><span class="grow">${esc(endMsg)}${(s.done || s.pct) ? ' Phần đã nhận vẫn còn trong thư mục; nhận lại để tải tiếp.' : ''}</span><button class="btn sm" onclick="again(${j.id})">${(s.done || s.pct) ? 'Nhận tiếp' : 'Thử lại'}</button></div>` : ''}
