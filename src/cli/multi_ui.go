@@ -82,9 +82,10 @@ type rateSample struct {
 
 // Refresh periods for the progress line: in place on a terminal, a plain
 // line now and then in a log (no \r, phan-cong.md step 6).
+var sendUIPlainEvery = plainProgressEvery(5 * time.Second)
+
 const (
-	sendUITick       = 500 * time.Millisecond
-	sendUIPlainEvery = 5 * time.Second
+	sendUITick = 500 * time.Millisecond
 	// speedWindow is how far back the speed looks. speedMinSpan is the
 	// shortest span it trusts; before that it uses the average since start.
 	speedWindow  = 3 * time.Second

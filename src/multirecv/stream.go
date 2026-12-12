@@ -54,6 +54,9 @@ type receiveConfig struct {
 	direct     DirectFunc    // nil: a "direct" goes straight back to the hub
 	retryDelay time.Duration // between croc 1-1 attempts; 0 = directRetryDelay
 	status     func(string)  // optional; one line per route change
+	// progressEvery is how often progress is reported while croc 1-1 runs;
+	// 0 = directProgressEvery.
+	progressEvery time.Duration
 }
 
 // ReceiveStream receives an already authenticated session. The stream adapter
@@ -86,6 +89,9 @@ type dataResult struct {
 func receiveStream(ctx context.Context, stream Stream, outDir string, session Session, progress func(int64, int64), cfg receiveConfig) (stats Stats, result error) {
 	if cfg.retryDelay == 0 {
 		cfg.retryDelay = directRetryDelay
+	}
+	if cfg.progressEvery == 0 {
+		cfg.progressEvery = directProgressEvery
 	}
 	status := cfg.status
 	if status == nil {
@@ -198,8 +204,25 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 		}
 		return fmt.Errorf("session rejected: %s", c.Reason)
 	}
-	var childDone <-chan struct{} // child.done while croc 1-1 runs
-	var childPaths <-chan string  // child.paths while croc 1-1 runs
+	var childDone <-chan struct{}  // child.done while croc 1-1 runs
+	var childPaths <-chan string   // child.paths while croc 1-1 runs
+	var childTick <-chan time.Time // directTicker.C while croc 1-1 runs
+	directTicker := time.NewTicker(cfg.progressEvery)
+	directTicker.Stop()
+	defer directTicker.Stop()
+	shownDirect := int64(-1) // last bytes reported while croc 1-1 runs
+	// directProgress reports the bytes on disk while croc 1-1 writes them:
+	// what the hub wrote before the switch plus what the children wrote.
+	directProgress := func() {
+		if progress == nil || child == nil {
+			return
+		}
+		n := min(written+child.bytes.Load(), session.TotalSize)
+		if n != shownDirect {
+			shownDirect = n
+			progress(n, session.TotalSize)
+		}
+	}
 	lastProgress := time.Time{}
 	for {
 		select {
@@ -273,13 +296,19 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 				status("Chuyển sang nhận qua croc 1-1")
 				child = startDirect(loopCtx, cfg.direct, c.Secret, outDir, directRetries, cfg.retryDelay)
 				childDone, childPaths = child.done, child.paths
+				directTicker.Reset(cfg.progressEvery)
+				childTick, shownDirect = directTicker.C, -1
 			case c.Type == multiwire.ControlHub && receiver == nil:
 				child.stop()
-				child, childDone, childPaths = nil, nil, nil
+				directTicker.Stop()
+				child, childDone, childPaths, childTick = nil, nil, nil, nil
 				if err = toHub(""); err != nil {
 					return stats, err
 				}
 			}
+
+		case <-childTick:
+			directProgress()
 
 		case path := <-childPaths:
 			stats.Path = path
@@ -292,7 +321,13 @@ func receiveStream(ctx context.Context, stream Stream, outDir string, session Se
 				return stats, ctx.Err()
 			}
 			childErr := child.err
-			child, childDone, childPaths = nil, nil, nil
+			if childErr == nil && progress != nil {
+				progress(session.TotalSize, session.TotalSize) // croc 1-1 wrote it all
+			} else {
+				directProgress() // the bytes kept for the hub to resume from
+			}
+			directTicker.Stop()
+			child, childDone, childPaths, childTick = nil, nil, nil, nil
 			if childErr != nil {
 				if err = toHub(multiwire.ReasonDirectFailed); err != nil {
 					return stats, err

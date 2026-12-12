@@ -133,6 +133,11 @@ func Receive(ctx context.Context, opts ReceiveOptions) error {
 	stop := context.AfterFunc(ctx, func() { link.Close() })
 	defer stop()
 
+	// The sender is in the room. Checking the code takes a moment, but a
+	// sender running --approve answers only after a person decides, so say
+	// that the sender was found: otherwise a long wait here looks like no
+	// sender at all.
+	status("Đã gặp người gửi, đang xác thực code (nếu người gửi bật duyệt thì chờ họ cho nhận)")
 	session, err := multisession.JoinSession(ctx, link, opts.Code, name)
 	if err != nil {
 		return err

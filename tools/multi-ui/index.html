@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>croc multi-send</title>
+<style>
+  :root {
+    --bg:#edf0f3; --surface:#ffffff; --sunk:#f5f7f9; --ink:#16212c; --mute:#5d6a77; --faint:#8b96a1; --line:#dde2e7; --line-2:#c9d0d7;
+    --hub:#2f5bd3; --hub-soft:#e6ecfb; --p2p:#0e8577; --p2p-soft:#e1f2ef; --warn:#b26b12; --warn-soft:#fbf1e1; --bad:#c0392b; --bad-soft:#fbe7e4;
+    --display:"Bahnschrift", "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    --body:"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono:"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+    --r-lg:14px; --r-md:9px; --r-sm:6px;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; }
+  body { font:14px/1.5 var(--body); color:var(--ink); background:var(--bg); -webkit-font-smoothing:antialiased; }
+  button, input, select { font:inherit; color:inherit; }
+  button { cursor:pointer; }
+  :focus-visible { outline:2px solid var(--hub); outline-offset:2px; }
+  .num { font-family:var(--display); font-variant-numeric:tabular-nums; }
+
+  /* top bar */
+  .bar { display:flex; align-items:center; gap:18px; height:56px; padding:0 28px; background:var(--surface); border-bottom:1px solid var(--line); }
+  .brand { display:flex; align-items:center; gap:10px; font-family:var(--display); font-size:18px; font-weight:600; letter-spacing:.2px; }
+  .brand svg { display:block; }
+  .brand small { font-family:var(--body); font-size:13px; font-weight:400; color:var(--mute); }
+  .bar .grow { flex:1; }
+  .conn { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--mute); }
+  .led { width:8px; height:8px; border-radius:50%; background:var(--p2p); box-shadow:0 0 0 3px var(--p2p-soft); }
+  .led.off { background:var(--bad); box-shadow:0 0 0 3px var(--bad-soft); }
+
+  .page { display:grid; grid-template-columns:380px minmax(0,1fr); gap:24px; max-width:1480px; margin:0 auto; padding:24px 28px 48px; align-items:start; }
+  @media (max-width:1040px) { .page { grid-template-columns:minmax(0,1fr); padding:16px; } }
+  @media (max-width:640px) { .bar { padding:0 16px; gap:10px; } .brand small { display:none; } .sess-head { flex-wrap:wrap; } .split > div { overflow-x:auto; } }
+
+  /* control panel */
+  /* The panel stays in view while the sessions scroll; when it is taller than
+     the window it scrolls on its own, so its lower fields stay reachable. */
+  .panel { background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); position:sticky; top:16px; max-height:calc(100vh - 32px); overflow-y:auto; overscroll-behavior:contain; }
+  @media (max-width:1040px) { .panel { position:static; max-height:none; overflow:visible; } }
+  .mode { display:grid; grid-template-columns:1fr 1fr; padding:6px; gap:6px; border-bottom:1px solid var(--line); }
+  .mode button { border:0; background:none; padding:10px; border-radius:var(--r-md); font-weight:600; color:var(--mute); display:flex; align-items:center; justify-content:center; gap:8px; }
+  .mode button:hover { background:var(--sunk); color:var(--ink); }
+  .mode button[aria-selected="true"] { background:var(--ink); color:#fff; }
+  .sect { padding:18px 20px; }
+  .sect + .sect { border-top:1px solid var(--line); }
+  .sect h2 { margin:0 0 2px; font-family:var(--display); font-size:15px; font-weight:600; }
+  .sect p.lead { margin:0 0 14px; color:var(--mute); font-size:13px; }
+  .fld { margin-top:14px; }
+  .fld:first-of-type { margin-top:0; }
+  .fld > label, .fld > .lbl { display:block; font-size:13px; font-weight:600; margin-bottom:6px; }
+  .fld .help { font-size:12px; color:var(--faint); margin-top:6px; }
+  .in { width:100%; height:38px; padding:0 11px; border:1px solid var(--line-2); border-radius:var(--r-md); background:#fff; outline:none; transition:border-color .15s, box-shadow .15s; }
+  .in:focus { border-color:var(--hub); box-shadow:0 0 0 3px var(--hub-soft); }
+  .in.code { font-family:var(--mono); font-size:14px; letter-spacing:.2px; }
+  .inline { display:flex; gap:8px; }
+  .inline .in { flex:1; min-width:0; }
+
+  .btn { height:38px; padding:0 14px; border:1px solid var(--line-2); border-radius:var(--r-md); background:#fff; font-weight:600; font-size:13px; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:7px; }
+  .btn:hover { background:var(--sunk); }
+  .btn.icon { width:38px; padding:0; }
+  .btn.go { width:100%; height:44px; margin-top:20px; background:var(--ink); border-color:var(--ink); color:#fff; font-size:14px; }
+  .btn.go:hover { background:#24323f; }
+  .btn.sm { height:30px; padding:0 10px; font-size:12px; border-radius:var(--r-sm); }
+  .btn.stop { color:var(--bad); border-color:#e7c3be; }
+  .btn.stop:hover { background:var(--bad-soft); }
+  .btn:disabled { opacity:.45; cursor:default; }
+
+  .drop { border:1px dashed var(--line-2); border-radius:var(--r-md); background:var(--sunk); }
+  .drop .none { padding:14px; font-size:13px; color:var(--mute); text-align:center; }
+  .file { display:grid; grid-template-columns:18px 1fr auto 22px; gap:8px; align-items:center; padding:8px 10px; border-bottom:1px solid var(--line); background:#fff; }
+  .file:first-child { border-radius:var(--r-md) var(--r-md) 0 0; }
+  .file .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+  .file .s { font-size:12px; color:var(--faint); }
+  .file .x { border:0; background:none; color:var(--faint); font-size:17px; line-height:1; padding:0; }
+  .file .x:hover { color:var(--bad); }
+  .drop .add { display:flex; width:100%; border:0; background:none; padding:10px; justify-content:center; font-weight:600; font-size:13px; color:var(--hub); gap:6px; }
+  .drop .add:hover { background:var(--hub-soft); border-radius:0 0 var(--r-md) var(--r-md); }
+  .drop .total { font-size:12px; color:var(--mute); padding:6px 10px 0; }
+
+  .stepper { display:inline-flex; border:1px solid var(--line-2); border-radius:var(--r-md); overflow:hidden; }
+  .stepper button { width:38px; border:0; background:#fff; font-size:16px; }
+  .stepper button:hover { background:var(--sunk); }
+  .stepper input { width:56px; border:0; border-left:1px solid var(--line); border-right:1px solid var(--line); text-align:center; font-family:var(--display); font-size:16px; outline:none; -moz-appearance:textfield; }
+  .stepper input::-webkit-inner-spin-button { -webkit-appearance:none; }
+
+  .routes { display:grid; gap:6px; }
+  .route-opt { display:grid; grid-template-columns:16px 1fr; gap:10px; align-items:start; padding:10px 12px; border:1px solid var(--line); border-radius:var(--r-md); cursor:pointer; }
+  .route-opt:hover { border-color:var(--line-2); }
+  .route-opt input { margin:3px 0 0; accent-color:var(--ink); }
+  .route-opt b { display:block; font-size:13px; }
+  .route-opt span { display:block; font-size:12px; color:var(--mute); }
+  .route-opt:has(input:checked) { border-color:var(--ink); background:var(--sunk); }
+  .err { margin-top:10px; font-size:13px; color:var(--bad); }
+  .err:empty { display:none; }
+
+  /* sessions */
+  .feed-head { display:flex; align-items:center; gap:12px; margin:2px 0 14px; }
+  .feed-head h1 { margin:0; font-family:var(--display); font-size:20px; font-weight:600; flex:1; }
+  .empty { background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); padding:28px; }
+  .empty h3 { margin:16px 0 4px; font-family:var(--display); font-size:17px; font-weight:600; }
+  .empty p { margin:0; color:var(--mute); max-width:62ch; }
+  .feats { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:18px; margin-top:22px; padding-top:18px; border-top:1px solid var(--line); }
+  .feats b { display:block; font-size:13px; margin-bottom:2px; }
+  .feats span { font-size:13px; color:var(--mute); }
+
+  .sess { background:var(--surface); border:1px solid var(--line); border-radius:var(--r-lg); margin-bottom:18px; overflow:hidden; }
+  .sess-head { display:flex; align-items:center; gap:14px; padding:16px 20px; }
+  .sess-head .t { flex:1; min-width:0; }
+  .sess-head h3 { margin:0; font-family:var(--display); font-size:17px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sess-head .sub { font-size:13px; color:var(--mute); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .kind { width:38px; height:38px; border-radius:10px; display:grid; place-items:center; flex:none; }
+  .kind.send { background:var(--ink); color:#fff; }
+  .kind.recv { background:var(--sunk); color:var(--ink); border:1px solid var(--line); }
+  .state { font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; white-space:nowrap; }
+  .state.run { background:var(--hub-soft); color:var(--hub); }
+  .state.ok { background:var(--p2p-soft); color:var(--p2p); }
+  .state.warn { background:var(--warn-soft); color:var(--warn); }
+  .state.bad { background:var(--bad-soft); color:var(--bad); }
+
+  .share { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0 20px 16px; padding:12px 14px; border-radius:var(--r-md); background:var(--sunk); border:1px solid var(--line); }
+  .share .code { font-family:var(--mono); font-size:18px; font-weight:600; letter-spacing:.3px; }
+  .share .grow { flex:1; min-width:120px; font-size:12px; color:var(--mute); }
+
+  .figures { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+  .figures > div { padding:12px 20px; }
+  .figures > div + div { border-left:1px solid var(--line); }
+  .figures .v { font-family:var(--display); font-size:22px; font-variant-numeric:tabular-nums; line-height:1.2; }
+  .figures .k { font-size:12px; color:var(--mute); }
+  @media (max-width:700px) { .figures { grid-template-columns:1fr 1fr; } .figures > div:nth-child(3) { border-left:0; } .figures > div:nth-child(n+3) { border-top:1px solid var(--line); } }
+
+  /* the room diagram: the one loud element */
+  .room { padding:10px 12px 4px; background:linear-gradient(var(--line) 1px, transparent 1px) 0 0/100% 28px, var(--surface); background:var(--surface); }
+  .room svg { display:block; width:100%; height:auto; }
+  .room text { font-family:var(--body); font-size:12px; fill:var(--mute); }
+  .room .nm { font-family:var(--display); font-size:14px; fill:var(--ink); font-weight:600; }
+  .room .big { font-family:var(--display); font-size:13px; fill:var(--ink); }
+  .room .wire { fill:none; stroke-width:2.5; stroke-linecap:round; }
+  .room .wire.hub { stroke:var(--hub); }
+  .room .wire.p2p { stroke:var(--p2p); }
+  .room .wire.idle { stroke:var(--line-2); stroke-dasharray:3 6; }
+  .room .wire.ghost { stroke:var(--line); stroke-width:1.5; }
+  .room .wire.bad { stroke:var(--bad); stroke-dasharray:2 6; }
+  .room .wire.flow { stroke-dasharray:10 8; animation:flow 0.9s linear infinite; }
+  @keyframes flow { to { stroke-dashoffset:-18; } }
+  @media (prefers-reduced-motion:reduce) { .room .wire.flow { animation:none; stroke-dasharray:none; } }
+  .legend { display:flex; gap:18px; flex-wrap:wrap; padding:6px 20px 14px; font-size:12px; color:var(--mute); }
+  .legend i { display:inline-block; width:18px; height:3px; border-radius:2px; vertical-align:middle; margin-right:6px; }
+
+  .split { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); border-top:1px solid var(--line); }
+  @media (max-width:1200px) { .split { grid-template-columns:1fr; } .split > div + div { border-left:0 !important; border-top:1px solid var(--line); } }
+  .split > div + div { border-left:1px solid var(--line); }
+  .split h4 { margin:0; padding:12px 20px 8px; font-size:13px; font-weight:600; }
+
+  table.rx { width:100%; border-collapse:collapse; }
+  table.rx th { text-align:left; font-size:12px; font-weight:600; color:var(--mute); padding:6px 12px; border-bottom:1px solid var(--line); }
+  table.rx th:first-child, table.rx td:first-child { padding-left:20px; }
+  table.rx td { padding:10px 12px; border-bottom:1px solid var(--line); font-size:13px; vertical-align:middle; }
+  table.rx tr:last-child td { border-bottom:0; }
+  table.rx .who b { display:block; }
+  table.rx .who span { font-size:12px; color:var(--faint); }
+  .tag { display:inline-block; font-size:12px; font-weight:600; padding:1px 8px; border-radius:var(--r-sm); white-space:nowrap; }
+  .tag.hub { background:var(--hub-soft); color:var(--hub); }
+  .tag.p2p { background:var(--p2p-soft); color:var(--p2p); }
+  .tag.none { background:var(--sunk); color:var(--faint); }
+  .meter { display:flex; align-items:center; gap:10px; }
+  .track { position:relative; flex:1; height:8px; background:var(--sunk); border:1px solid var(--line); border-radius:99px; overflow:hidden; min-width:90px; }
+  .track > i { position:absolute; inset:0 auto 0 0; border-radius:99px; transition:width .6s ease; }
+  .track > i.fill { background:var(--hub); }
+  .track > i.fill.p2p { background:var(--p2p); }
+  .track > i.fill.bad { background:var(--bad); }
+  .track > i.fill.idle { background:var(--line-2); }
+  .track > i.old { background:repeating-linear-gradient(135deg, #9fb0c4 0 4px, #c4cfdb 4px 8px); z-index:1; }
+  .track.lg { height:12px; }
+  .meter .p { font-family:var(--display); font-variant-numeric:tabular-nums; font-size:13px; width:40px; text-align:right; }
+  .st { font-size:12px; font-weight:600; }
+  .st.run { color:var(--hub); } .st.ok { color:var(--p2p); } .st.warn { color:var(--warn); } .st.bad { color:var(--bad); } .st.idle { color:var(--faint); }
+  .why { display:block; font-size:12px; color:var(--mute); font-weight:400; }
+
+  ol.events { list-style:none; margin:0; padding:0 20px 14px; max-height:330px; overflow:auto; }
+  ol.events li { display:grid; grid-template-columns:44px 10px 1fr; gap:10px; align-items:baseline; padding:5px 0; font-size:13px; }
+  ol.events time { font-family:var(--display); font-size:12px; color:var(--faint); font-variant-numeric:tabular-nums; text-align:right; }
+  ol.events .d { width:8px; height:8px; border-radius:50%; background:var(--line-2); transform:translateY(-1px); }
+  ol.events .d.hub { background:var(--hub); } .events .d.p2p { background:var(--p2p); } .events .d.ok { background:var(--p2p); } .events .d.bad { background:var(--bad); } .events .d.warn { background:var(--warn); }
+  ol.events .none { color:var(--faint); grid-template-columns:1fr; }
+
+  .rx-body { padding:4px 20px 18px; }
+  .rx-line { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:8px; }
+  .rx-line .what { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rx-line .amt { font-family:var(--display); font-variant-numeric:tabular-nums; color:var(--mute); font-size:13px; white-space:nowrap; }
+  .facts { display:flex; gap:22px; flex-wrap:wrap; margin-top:12px; font-size:13px; }
+  .facts span { color:var(--mute); }
+  .facts b { font-family:var(--display); font-weight:500; }
+  .callout { display:flex; align-items:center; gap:12px; margin:0 20px 16px; padding:10px 14px; border-radius:var(--r-md); font-size:13px; }
+  .callout .grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .callout.ok { background:var(--p2p-soft); color:#0b5e54; }
+  .callout.warn { background:var(--warn-soft); color:#7a4a0c; }
+  .callout.bad { background:var(--bad-soft); color:#8e2a20; }
+  .callout code { font-family:var(--mono); font-size:12px; }
+  .callout.ask { background:var(--hub-soft); color:var(--ink); border:1px solid #c5d3f5; }
+  .callout.ask b { font-weight:600; }
+  .callout.top { margin-top:0; }
+  .ent.up { color:var(--mute); }
+  .file .s.calc { font-style:italic; }
+
+  details.raw { border-top:1px solid var(--line); }
+  details.raw summary { padding:10px 20px; font-size:12px; color:var(--mute); cursor:pointer; user-select:none; list-style:none; }
+  details.raw summary::before { content:"▸ "; }
+  details.raw[open] summary::before { content:"▾ "; }
+  details.raw .evs ol.events { padding-top:2px; }
+  details.raw pre { margin:0; padding:12px 20px; max-height:280px; overflow:auto; font:12px/1.55 var(--mono); background:#16212c; color:#d5dde5; white-space:pre-wrap; word-break:break-all; }
+
+  /* picker */
+  .scrim { position:fixed; inset:0; background:rgba(22,33,44,.42); display:none; place-items:center; z-index:30; padding:16px; }
+  .scrim.on { display:grid; }
+  .dlg { width:min(760px,100%); height:min(600px,100%); background:#fff; border-radius:var(--r-lg); display:flex; flex-direction:column; overflow:hidden; }
+  .dlg-h { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--line); }
+  .dlg-h h3 { margin:0; flex:1; font-family:var(--display); font-size:16px; font-weight:600; }
+  .dlg-path { display:flex; gap:8px; padding:10px 18px; border-bottom:1px solid var(--line); background:var(--sunk); }
+  .dlg-path .in { height:32px; font-family:var(--mono); font-size:12px; }
+  .dlg-path .btn { height:32px; }
+  .dlg-list { flex:1; overflow:auto; padding:6px 8px; }
+  .ent { display:grid; grid-template-columns:20px 1fr auto; gap:10px; align-items:center; padding:8px 10px; border-radius:var(--r-sm); cursor:pointer; user-select:none; font-size:13px; }
+  .ent:hover { background:var(--sunk); }
+  .ent.sel { background:var(--hub-soft); }
+  .ent .s { color:var(--faint); font-size:12px; font-family:var(--display); }
+  .ent .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dlg-f { display:flex; align-items:center; gap:10px; padding:12px 18px; border-top:1px solid var(--line); }
+  .dlg-f .grow { flex:1; font-size:12px; color:var(--mute); }
+  .dlg-f .btn.primary { background:var(--ink); border-color:var(--ink); color:#fff; }
+
+  .toast { position:fixed; left:50%; bottom:24px; transform:translate(-50%,12px); background:var(--ink); color:#fff; padding:9px 16px; border-radius:var(--r-md); font-size:13px; opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; z-index:40; }
+  .toast.on { opacity:1; transform:translate(-50%,0); }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="5" cy="13" r="3.2" fill="#16212c"/><circle cx="21" cy="5" r="2.6" fill="#2f5bd3"/><circle cx="21" cy="13" r="2.6" fill="#2f5bd3"/><circle cx="21" cy="21" r="2.6" fill="#0e8577"/><path d="M8 13h5M13 13L18.5 5.6M13 13h5.4M13 13l5.5 7.4" stroke="#16212c" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
+    croc multi-send <small>gửi một lần, nhiều người nhận</small>
+  </div>
+  <div class="grow"></div>
+  <div class="conn" id="conn"><span class="led"></span><span>Đang kết nối</span></div>
+</header>
+
+<div class="page">
+  <aside class="panel" aria-label="Bảng thao tác">
+    <div class="mode" role="tablist">
+      <button role="tab" id="m-send" aria-selected="true" onclick="setMode('send')">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Gửi</button>
+      <button role="tab" id="m-recv" aria-selected="false" onclick="setMode('recv')">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Nhận</button>
+    </div>
+
+    <div class="sect">
+      <div class="fld">
+        <label for="relay">Relay</label>
+        <input class="in" id="relay" placeholder="4.194.10.64:9009" autocomplete="off">
+        <div class="help">Relay croc-multi của nhóm, nơi có hub và bộ đệm đĩa. Chỉ đổi khi nhóm chạy relay ở địa chỉ khác.</div>
+      </div>
+      <div class="fld">
+        <label for="pass">Mật khẩu relay</label>
+        <input class="in" id="pass" type="password" autocomplete="off" spellcheck="false">
+        <div class="help">Hỏi người quản lý relay nhóm. Chỉ lưu trên máy này, không hiện trong lệnh croc.</div>
+      </div>
+      <div class="fld">
+        <label for="code">Code</label>
+        <div class="inline">
+          <input class="in code" id="code" autocomplete="off" spellcheck="false">
+          <button class="btn icon" title="Tạo code mới" aria-label="Tạo code mới" onclick="newCode()"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="btn icon" title="Copy code" aria-label="Copy code" onclick="copy($('code').value,'Đã copy code')"><svg width="16" height="16" viewBox="0 0 16 16"><rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M3 10.5V4a1 1 0 0 1 1-1h6.5" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></button>
+        </div>
+        <div class="help">Người gửi và người nhận dùng cùng relay và cùng code.</div>
+      </div>
+    </div>
+
+    <div id="p-send">
+      <div class="sect">
+        <div class="fld">
+          <div class="lbl">File cần gửi</div>
+          <div class="drop" id="files"></div>
+        </div>
+        <div class="fld">
+          <div class="lbl">Số người nhận tối đa</div>
+          <div class="stepper"><button onclick="bump(-1)" aria-label="Bớt">−</button><input id="receivers" type="number" min="1" value="3" aria-label="Số người nhận"><button onclick="bump(1)" aria-label="Thêm">+</button></div>
+          <div class="help">Gửi bắt đầu ngay, không chờ đủ người. Ai vào sau vẫn nhận từ bộ đệm trên relay.</div>
+        </div>
+        <div class="fld">
+          <div class="lbl">Cách chuyển dữ liệu</div>
+          <div class="routes">
+            <label class="route-opt"><input type="radio" name="route" value="auto" checked><div><b>Tự động</b><span>Qua relay; tự chuyển người nhận sang croc 1-1 khi đường đó nhanh hơn, không lợi thì đưa về.</span></div></label>
+            <label class="route-opt"><input type="radio" name="route" value="hub"><div><b>Chỉ qua relay</b><span>Mọi người nhận từ bộ đệm của relay, không đổi đường.</span></div></label>
+            <label class="route-opt"><input type="radio" name="route" value="direct"><div><b>Croc 1-1 cho mọi người</b><span>Chuyển từng người sang croc 1-1 ngay khi họ sẵn sàng.</span></div></label>
+          </div>
+        </div>
+        <div class="fld">
+          <div class="lbl">Ai được vào phòng</div>
+          <label class="route-opt"><input type="checkbox" id="approve"><div><b>Duyệt từng người nhận</b><span>Ai nhập đúng code cũng phải chờ bạn bấm Cho nhận ở đây rồi mới được nhận file. Tắt thì ai có code là nhận được ngay.</span></div></label>
+        </div>
+        <button class="btn go" onclick="start('send')">Bắt đầu gửi</button>
+        <div class="err" id="err-send"></div>
+      </div>
+    </div>
+
+    <div id="p-recv" hidden>
+      <div class="sect">
+        <div class="fld">
+          <label for="name">Tên của bạn</label>
+          <input class="in" id="name" placeholder="Người gửi sẽ thấy tên này" autocomplete="off">
+        </div>
+        <div class="fld">
+          <label for="out">Lưu vào thư mục</label>
+          <div class="inline"><input class="in" id="out" placeholder="C:\Nhan" autocomplete="off"><button class="btn" onclick="openPicker('out')">Chọn</button></div>
+          <div class="help">Bị ngắt giữa chừng? Nhận lại vào đúng thư mục này để tải tiếp phần còn thiếu.</div>
+        </div>
+        <button class="btn go" onclick="start('recv')">Bắt đầu nhận</button>
+        <div class="err" id="err-recv"></div>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="feed-head"><h1>Phiên đang mở</h1><button class="btn sm" id="clear" onclick="clearDone()" hidden>Xoá phiên đã kết thúc</button></div>
+    <div id="feed"></div><div id="feed-send"></div><div id="feed-recv"></div>
+  </main>
+</div>
+
+<div class="scrim" id="picker" role="dialog" aria-modal="true" aria-labelledby="pk-title">
+  <div class="dlg">
+    <div class="dlg-h"><h3 id="pk-title">Chọn file</h3><button class="btn icon sm" onclick="closePicker()" aria-label="Đóng">✕</button></div>
+    <div class="dlg-path">
+      <button class="btn" id="pk-back" onclick="pickerBack()" title="Về thư mục vừa xem trước đó (phím Backspace)" disabled><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7.5 3.5L3 8l4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Quay lại</button>
+      <button class="btn" onclick="browse('')" title="Danh sách ổ đĩa và thư mục người dùng">Ổ đĩa</button>
+      <input class="in" id="pk-dir" aria-label="Đường dẫn" onkeydown="if(event.key==='Enter')browse(this.value)">
+    </div>
+    <div class="dlg-list" id="pk-list"></div>
+    <div class="dlg-f"><span class="grow" id="pk-hint"></span><button class="btn" onclick="closePicker()">Huỷ</button><button class="btn primary" id="pk-ok" onclick="pickerOk()">Chọn</button></div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const attr = v => esc(JSON.stringify(v));
+function fmtSize(n) { if (n == null || isNaN(n)) return ''; const u = ['B','KiB','MiB','GiB','TiB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(n < 10 ? 2 : 1) : n) + ' ' + u[i]; }
+function parseSize(s) { const m = /([\d.]+)\s*(B|KiB|MiB|GiB|TiB)/.exec(s || ''); return m ? +m[1] * Math.pow(1024, ['B','KiB','MiB','GiB','TiB'].indexOf(m[2])) : 0; }
+function clock(ms) { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+function dur(ms) { const s = Math.round(ms / 1000); return s < 60 ? s + ' giây' : Math.floor(s / 60) + ' phút ' + (s % 60) + ' giây'; }
+
+const ui = { mode:'send', files:[], croc:'' };
+const sessions = {};
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const t = await r.text();
+  if (!r.ok) throw new Error(t.trim() || r.statusText);
+  return t ? JSON.parse(t) : {};
+}
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 1700); }
+async function copy(text, msg) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const a = document.createElement('textarea'); a.value = text; document.body.append(a); a.select(); document.execCommand('copy'); a.remove(); }
+  toast(msg || 'Đã copy');
+}
+
+/* ---------- control panel ---------- */
+function setMode(m) {
+  ui.mode = m; localStorage.mode = m;
+  $('m-send').setAttribute('aria-selected', m === 'send'); $('m-recv').setAttribute('aria-selected', m === 'recv');
+  $('p-send').hidden = m !== 'send'; $('p-recv').hidden = m !== 'recv';
+}
+const DEFAULT_RELAY = '4.194.10.64:9009';
+// CROC_ERRORS turns croc's errors (mostly English) into Vietnamese, with what
+// to do about them. The wording they match is checked against croc's source
+// by croc_messages_test.go where croc defines it.
+const CROC_ERRORS = [
+  [/(?:GetFileAttributesEx|stat|open) (.+?): (?:The system cannot find the (?:path|file) specified|no such file or directory)/i, m => `Không tìm thấy ${m[1]}. File có thể đã bị xoá hoặc đổi tên; chọn lại file.`],
+  [/destination already exists(?: \(use --overwrite\))?: (.+)$/i, m => `Thư mục lưu đã có ${m[1]} (không phải phần dở của lần nhận trước). Chọn thư mục lưu khác, hoặc xoá hay đổi tên file cũ rồi nhận lại.`],
+  [/file already exists: (.+)$/i, m => `Thư mục lưu đã có ${m[1]}. Chọn thư mục lưu khác, hoặc xoá hay đổi tên file cũ rồi nhận lại.`],
+  [/file larger than this relay's buffer \(([\d.]+) GB\)/i, m => `Dữ liệu cần gửi lớn hơn bộ đệm đĩa của relay (tối đa ${m[1]} GB mỗi phòng). Bớt file hoặc chia thư mục ra gửi nhiều lần, hoặc nhờ người quản lý relay tăng giới hạn.`],
+  [/relay buffer is full/i, 'Bộ đệm đĩa của relay đang đầy vì các phòng khác. Thử lại sau ít phút.'],
+  [/relay buffer unavailable/i, 'Relay không mở được bộ đệm đĩa. Báo người quản lý relay.'],
+  [/receiver limit exceeds hub maximum|invalid receiver limit/i, 'Số người nhận vượt mức relay cho phép. Giảm số người nhận tối đa.'],
+  [/two files would be saved as "(.+?)"/i, m => `Có hai file sẽ bị lưu trùng tên "${m[1]}". Gửi chúng ở hai lần khác nhau.`],
+  [/too many files: (\d+) \(max (\d+)\)/i, m => `Quá nhiều file: ${m[1]} (tối đa ${m[2]}). Nén thư mục thành một file rồi gửi.`],
+  [/nothing to send/i, 'Không có gì để gửi: các mục đã chọn đều trống.'],
+  [/--route direct is not possible for these files: (.+)$/i, m => `Không gửi qua croc 1-1 được với các file này (${m[1]}). Chọn "Tự động" hoặc "Chỉ qua relay".`],
+  [/is not a folder/i, 'Đường dẫn lưu đã có nhưng là file, không phải thư mục. Chọn thư mục khác.'],
+  [/session rejected: locked|room-full/i, 'Phòng đã đủ người nhận: người gửi đặt số người nhận tối đa và đã có đủ người vào.'],
+  [/session rejected: refused|receiver refused/i, 'Người gửi đã từ chối cho bạn nhận.'],
+  [/session rejected: busy/i, 'Người gửi tạm không nhận người mới vì có quá nhiều lần nhập sai code. Thử lại sau.'],
+  [/session rejected: (?:wrong code|timed out)|authentication failed/i, 'Xác thực thất bại: code không khớp với người gửi. Kiểm tra lại code.'],
+  [/session rejected: (.+)$/i, m => 'Người gửi từ chối: ' + m[1]],
+  [/sender-gone/i, 'Người gửi đã rời phòng.'],
+  [/no-sender/i, 'Chưa có người gửi nào dùng code này trên relay.'],
+  [/already has a sender/i, 'Code này đang được một người gửi khác dùng. Bấm tạo code mới rồi gửi lại.'],
+  [/bad password/i, 'Sai mật khẩu relay. Nhập đúng mật khẩu relay của nhóm ở ô "Mật khẩu relay" rồi thử lại.'],
+  [/forcibly closed|connection reset/i, 'Relay đóng kết nối, thường do thiếu hoặc sai mật khẩu relay. Kiểm tra ô "Mật khẩu relay" rồi thử lại.'],
+  [/dial tcp ([^:]+:\d+).*refused/i, m => `Không kết nối được tới relay ${m[1]}: relay chưa chạy hoặc sai địa chỉ.`],
+  [/i\/o timeout|no such host/i, 'Không tới được relay: kiểm tra địa chỉ relay và mạng.'],
+  [/hash-mismatch/i, 'Dữ liệu nhận về bị hỏng (sai mã băm). Nhận lại vào cùng thư mục.'],
+  [/receive data: EOF|unexpected EOF/i, 'Mất kết nối với relay giữa chừng. Phần đã nhận vẫn được giữ.'],
+  [/receiver did not become ready/i, 'không báo sẵn sàng (máy nhận gặp lỗi, xem phía người nhận)'],
+  [/member stalled/i, 'không nhận thêm dữ liệu quá lâu nên relay ngắt'],
+  [/^disconnected$/i, 'mất kết nối'],
+  [/receiver failed: (.+)$/i, m => 'máy nhận báo lỗi: ' + whyVI(m[1])],
+];
+// whyVI translates a short reason croc gives for one receiver; one without a
+// translation is shown as it is.
+function whyVI(r) {
+  const t = String(r || '').trim();
+  for (const [re, out] of CROC_ERRORS) { const m = re.exec(t); if (m) return typeof out === 'function' ? out(m) : out; }
+  return t;
+}
+const VIET = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+// errText says in Vietnamese what went wrong. An error croc gives that has no
+// translation yet is still shown, word for word, marked as croc's own.
+function errText(ln) {
+  const t = String(ln || '').trim().replace(/^(?:hub|error|lỗi):\s*/i, '');
+  for (const [re, out] of CROC_ERRORS) { const m = re.exec(t); if (m) return typeof out === 'function' ? out(m) : out; }
+  return VIET.test(t) ? t : 'croc báo lỗi: ' + t;
+}
+async function newCode() { $('code').value = (await api('/api/info')).code; }
+function bump(d) { const e = $('receivers'); e.value = Math.max(1, (+e.value || 1) + d); }
+function renderFiles() {
+  const box = $('files');
+  const add = `<button class="add" onclick="openPicker('files')">+ Thêm file hoặc thư mục</button>`;
+  if (!ui.files.length) { box.innerHTML = `<div class="none">Chưa có file nào.</div>` + add; return; }
+  const total = ui.files.reduce((a, f) => a + (f.size || 0), 0);
+  const sizeOf = f => !f.dir ? fmtSize(f.size) : f.calc ? 'đang tính…' : f.unknown ? 'thư mục' : `${f.partial ? 'hơn ' : ''}${fmtSize(f.size)}, ${f.count} file`;
+  const rough = ui.files.some(f => f.dir && (f.calc || f.partial || f.unknown));
+  box.innerHTML = ui.files.map((f, i) => `<div class="file"><span>${f.dir ? '📁' : '📄'}</span><span class="n" title="${esc(f.path)}">${esc(f.name)}</span><span class="s num${f.calc ? ' calc' : ''}">${sizeOf(f)}</span><button class="x" aria-label="Bỏ ${esc(f.name)}" onclick="ui.files.splice(${i},1);renderFiles()">×</button></div>`).join('')
+    + (total ? `<div class="total">Tổng ${rough ? 'ít nhất ' : ''}${fmtSize(total)}. Relay chỉ nhận phòng nhỏ hơn bộ đệm đĩa của nó.</div>` : '') + add;
+}
+async function start(kind) {
+  const err = $('err-' + kind); err.textContent = '';
+  if (!$('relay').value.trim()) $('relay').value = DEFAULT_RELAY;
+  localStorage.relay = $('relay').value; localStorage.pass = $('pass').value;
+  const body = { kind, relay: $('relay').value, pass: $('pass').value, code: $('code').value };
+  if (kind === 'send') {
+    if (!ui.files.length) { err.textContent = 'Thêm ít nhất một file để gửi.'; return; }
+    body.files = ui.files.map(f => f.path).join('\n');
+    body.receivers = +$('receivers').value || 1;
+    body.route = document.querySelector('input[name=route]:checked').value;
+    body.approve = $('approve').checked; localStorage.approve = body.approve ? '1' : '';
+  } else {
+    if (!$('out').value.trim()) { err.textContent = 'Chọn thư mục để lưu file.'; return; }
+    body.name = $('name').value; body.out = $('out').value;
+    localStorage.out = body.out; localStorage.name = body.name;
+  }
+  try { await api('/api/jobs', { method:'POST', body: JSON.stringify(body) }); tick(); }
+  catch (e) { err.textContent = e.message; }
+}
+
+/* ---------- picker ---------- */
+// back: the folders seen before this one, for the Back button ('' = drive list).
+const pk = { mode:'files', dir:'', parent:'', entries:[], sel:new Set(), back:[] };
+function openPicker(mode) {
+  pk.mode = mode; pk.back = []; pk.dir = null; // null: nothing seen yet in this dialog
+  $('pk-title').textContent = mode === 'files' ? 'Chọn file hoặc thư mục để gửi' : 'Chọn thư mục lưu';
+  $('picker').classList.add('on');
+  browse(mode === 'out' ? ($('out').value || localStorage.pkdir || '') : (localStorage.pkdir || ''));
+}
+function closePicker() { $('picker').classList.remove('on'); }
+async function browse(dir, goingBack) {
+  try {
+    const r = await api('/api/browse?dir=' + encodeURIComponent(dir || ''));
+    if (!goingBack && pk.dir !== null && pk.dir !== r.dir) pk.back.push(pk.dir);
+    Object.assign(pk, { dir:r.dir, parent:r.parent, entries:r.entries, sel:new Set() });
+    if (r.dir) localStorage.pkdir = r.dir;
+    $('pk-dir').value = r.dir; $('pk-back').disabled = !pk.back.length;
+    renderPicker();
+  } catch (e) { toast(e.message); if (dir) browse('', goingBack); }
+}
+function pickerUp() { if (pk.dir) return browse(pk.parent); }
+function pickerBack() { if (pk.back.length) return browse(pk.back.pop(), true); }
+function renderPicker() {
+  const items = pk.mode === 'out' ? pk.entries.filter(e => e.dir) : pk.entries;
+  const list = $('pk-list');
+  // A ".." row as in a file manager: the way up is in the list itself.
+  const up = pk.dir ? `<div class="ent up" tabindex="0" onclick="pickerUp()" onkeydown="if(event.key==='Enter')pickerUp()" title="${esc(pk.parent || 'Danh sách ổ đĩa')}"><span>↰</span><span class="n">.. (thư mục cha)</span><span class="s"></span></div>` : '';
+  list.innerHTML = up + (items.length ? items.map((e, i) => `<div class="ent${pk.sel.has(e.path) ? ' sel' : ''}" data-i="${i}" tabindex="0"><span>${e.dir ? '📁' : '📄'}</span><span class="n">${esc(e.name)}</span><span class="s">${e.dir ? '' : fmtSize(e.size)}</span></div>`).join('')
+    : `<div class="ent" style="cursor:default;color:var(--faint)">Thư mục trống</div>`);
+  list.querySelectorAll('.ent[data-i]').forEach(el => {
+    const e = items[+el.dataset.i];
+    const act = () => {
+      if (pk.mode === 'out' || !pk.dir) { if (e.dir) browse(e.path); return; }
+      pk.sel.has(e.path) ? pk.sel.delete(e.path) : pk.sel.add(e.path); renderPicker();
+    };
+    el.onclick = act;
+    el.ondblclick = () => { if (e.dir) browse(e.path); };
+    el.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); act(); } };
+  });
+  const ok = $('pk-ok'), n = pk.sel.size;
+  if (pk.mode === 'out') { $('pk-hint').textContent = pk.dir ? pk.dir : 'Mở một ổ đĩa'; ok.textContent = 'Lưu vào đây'; ok.disabled = !pk.dir; }
+  else { $('pk-hint').textContent = n ? `Đã chọn ${n} mục` : 'Bấm để chọn, bấm đúp vào thư mục để mở'; ok.textContent = n ? `Thêm ${n} mục` : 'Thêm'; ok.disabled = !n; }
+}
+function pickerOk() {
+  if (pk.mode === 'out') $('out').value = pk.dir;
+  else for (const e of pk.entries) if (pk.sel.has(e.path) && !ui.files.some(f => f.path === e.path)) { const f = { ...e }; ui.files.push(f); if (f.dir) sizeFolder(f); }
+  renderFiles(); closePicker();
+}
+// sizeFolder fills in a folder's size, so the total shown before sending
+// counts folders too (the relay refuses what is larger than its buffer).
+async function sizeFolder(f) {
+  f.calc = true;
+  try { const r = await api('/api/size?path=' + encodeURIComponent(f.path)); f.size = r.size; f.count = r.files; f.partial = !r.complete; }
+  catch { f.size = 0; f.unknown = true; }
+  f.calc = false; renderFiles();
+}
+
+/* ---------- reading croc's output ---------- */
+function splitLabel(l) { const m = /^(.*) \(([^()]+)\)$/.exec(l); return m ? { name:m[1], addr:m[2] } : { name:'', addr:l }; }
+// whyText turns croc's reason for a route into words for the user.
+const whyText = w => (w || '').replace(/^--route direct$/, 'theo lựa chọn của người gửi').replace(/^--route hub$/, 'theo lựa chọn của người gửi');
+// pathCode names the way a croc 1-1 child went, from the receiver's message.
+const pathCode = t => /LAN|nội bộ/i.test(t) ? 'lan' : /thẳng|trực tiếp|direct/i.test(t) ? 'direct' : /relay/i.test(t) ? 'relay' : '';
+const isP2P = r => /1-1|direct|lan|derp|relay/.test(r || '') && r !== 'hub';
+function routeName(r) {
+  if (!r || r === 'hub') return 'Relay';
+  const m = /1-1\/?(\w+)?/.exec(r); const p = m && m[1];
+  const m2 = /^1-1\/(.+)$/.exec(r); const q = m2 ? m2[1] : p;
+  return 'Croc 1-1' + (q ? ' (' + ({ lan:'LAN', direct:'trực tiếp', derp:'DERP', relay:'relay croc' }[q] || q) + ')' : '');
+}
+
+function parseSend(lines, times) {
+  const s = { peers:{}, order:[], total:'', totalBytes:0, uploaded:false, summary:'', bench:null, error:'', events:[] };
+  const P = id => { if (!s.peers[id]) { s.peers[id] = { id:+id, name:'', addr:'', state:'auth', route:'hub', pct:0, speed:'', why:'', moved:false }; s.order.push(id); } return s.peers[id]; };
+  const ev = (i, text, cls) => s.events.push({ t: times[i] || 0, text, cls });
+  lines.forEach((ln, i) => {
+    let m;
+    if ((m = /^Bắt đầu gửi (.+?) cho (\d+)/.exec(ln))) { s.total = m[1]; s.totalBytes = parseSize(m[1]); ev(i, `Bắt đầu tải ${m[1]} lên relay`, 'hub'); }
+    else if ((m = /^\[(\d+)\] (.+?) đã vào, đang xác thực/.exec(ln))) { const p = P(m[1]); p.addr = m[2]; p.state = 'auth'; }
+    else if ((m = /^\[(\d+)\] (.+?) sẵn sàng/.exec(ln))) {
+      const p = P(m[1]); Object.assign(p, splitLabel(m[2]));
+      const prev = Object.values(s.peers).find(q => q !== p && q.name && q.name === p.name && !q.replaced && q.state !== 'done');
+      if (prev) { prev.replaced = true; p.rejoin = true; ev(i, `${p.name} vào lại, tải tiếp từ chỗ dừng`, 'warn'); }
+      else ev(i, `${p.name || p.addr} đã vào và xác thực xong`, '');
+      if (p.state === 'auth') p.state = 'wait';
+    }
+    else if ((m = /^\[(\d+)\] (.+?) bị loại: (.*)$/.exec(ln))) { const p = P(m[1]); Object.assign(p, splitLabel(m[2])); p.state = 'rejected'; p.why = whyVI(m[3]); ev(i, `Từ chối ${p.name || p.addr}: ${p.why}`, 'bad'); }
+    else if ((m = /^\[(\d+)\] (.+?) chuyển sang (.+?) ở (\d+)%[:\s(]*(.*?)[)\s]*$/.exec(ln))) {
+      const p = P(m[1]); const to1 = /1-1/.test(m[3]); p.route = to1 ? '1-1' : 'hub'; p.moved = true; p.why = whyText(m[5]); p.state = 'run';
+      ev(i, `${p.name || p.addr} chuyển sang ${to1 ? 'croc 1-1' : 'relay'} ở ${m[4]}%${m[5] ? ' (' + whyText(m[5]) + ')' : ''}`, to1 ? 'p2p' : 'hub');
+    }
+    else if ((m = /^\[(\d+)\] (.+?) nhận qua (.+?)(?:[:(]\s*(.*?)\)?)?$/.exec(ln))) { const p = P(m[1]); const to1 = /1-1/.test(m[3]); p.route = to1 ? '1-1' : 'hub'; p.state = 'run'; p.why = whyText(m[4]); ev(i, `${p.name || p.addr} nhận qua ${to1 ? 'croc 1-1' : 'relay'}${m[4] ? ' (' + whyText(m[4]) + ')' : ''}`, to1 ? 'p2p' : 'hub'); }
+    else if ((m = /^\[(\d+)\] (.+?) xong qua (.+?): (.+?) trong ([\d.]+) s \(([\d.]+) Mbit\/s\)/.exec(ln))) {
+      const p = P(m[1]); Object.assign(p, splitLabel(m[2])); p.state = 'done'; p.pct = 100; if (/1-1/.test(m[3])) p.route = m[3]; p.speed = m[6]; p.secs = m[5];
+      ev(i, `${p.name} nhận xong qua ${/1-1/.test(m[3]) ? 'croc 1-1' : 'relay'}, ${m[6]} Mbit/s`, 'ok');
+    }
+    else if ((m = /^\[(\d+)\] (.+?) rời đi trước khi sẵn sàng/.exec(ln))) { const p = P(m[1]); p.state = 'gone'; }
+    else if (/ \| |^\[\d+\] .+ (hub|1-1\S*) \d+% |^\[\d+\] .+ (chờ bắt đầu|xong|lỗi|mất kết nối)$/.test(ln) && /^\[\d+\]|^đã tải lên/.test(ln)) {
+      for (const part of ln.split(' | ')) {
+        if (part.trim() === 'đã tải lên') { if (!s.uploaded) ev(i, 'Relay đã giữ đủ file trên đĩa; người gửi không phải tải thêm', 'hub'); s.uploaded = true; continue; }
+        if ((m = /^\[(\d+)\] (.+) (hub|1-1\S*) (\d+)% ([\d.]+) MB\/s$/.exec(part))) { const p = P(m[1]); p.name ||= m[2]; if (/1-1/.test(m[3])) p.route = m[3]; else p.route = 'hub'; p.pct = +m[4]; p.speed = (+m[5] * 8).toFixed(1); if (p.state !== 'done') p.state = 'run'; }
+        else if ((m = /^\[(\d+)\] (.+) chờ bắt đầu$/.exec(part))) { const p = P(m[1]); p.name ||= m[2]; if (p.state === 'auth') p.state = 'wait'; }
+        else if ((m = /^\[(\d+)\] (.+) xong$/.exec(part))) { const p = P(m[1]); p.state = 'done'; p.pct = 100; }
+        else if ((m = /^\[(\d+)\] (.+) lỗi$/.exec(part))) { P(m[1]).state = 'failed'; }
+        else if ((m = /^\[(\d+)\] (.+) mất kết nối$/.exec(part))) { P(m[1]).state = 'left'; }
+      }
+    }
+    else if ((m = /^\[(\d+)\] (.+?) (lỗi: .*|mất kết nối) ở (\d+)%$/.exec(ln))) { const p = P(m[1]); const l = splitLabel(m[2]); p.name ||= l.name; p.addr ||= l.addr; p.state = /mất|rời/.test(m[3]) ? 'left' : 'failed'; p.pct = +m[4]; p.why = /^(mất kết nối|lỗi)$/.test(m[3]) ? '' : whyVI(m[3].replace(/^lỗi: /, '')); ev(i, p.why ? `${p.name || p.addr} lỗi ở ${m[4]}%: ${p.why}` : `${p.name || p.addr} ${m[3]} ở ${m[4]}%`, 'bad'); }
+    else if (/^Tóm tắt:/.test(ln)) s.summary = ln.replace(/^Tóm tắt:\s*/, '');
+    else if ((m = /^bench: role=send-peer id=(\d+) name=(\S*) route=(\S+) path=(\S+) bytes=(\d+) seconds=([\d.]+) mbps=([\d.]+) result=(\S+)/.exec(ln))) {
+      const p = P(m[1]); p.name ||= m[2]; if (m[3] === 'direct') p.route = '1-1' + (m[4] !== '-' ? '/' + m[4] : ''); p.speed = m[7]; p.secs = m[6];
+      if (m[8] === 'done') { p.state = 'done'; p.pct = 100; } else if (p.state !== 'left') p.state = 'failed';
+    }
+    else if ((m = /^bench: role=send n=(\d+) done=(\d+) bytes=(\d+) uploaded=(\d+) ratio=([\d.]+) seconds=([\d.]+) mbps=([\d.]+)/.exec(ln))) {
+      s.bench = { n:+m[1], done:+m[2], bytes:+m[3], uploaded:+m[4], ratio:m[5], secs:m[6], mbps:m[7] };
+      ev(i, `Kết thúc: ${m[2]}/${m[1]} người xong, tải lên ${m[5]}× dung lượng file`, +m[2] === +m[1] ? 'ok' : 'warn');
+    }
+    // A refusal shows as croc's own "bị loại" line just after.
+    else if ((m = APPROVED.exec(ln))) { if (m[2] === 'cho nhận') { const a = askWho(m[1]); ev(i, `Đã cho ${a.name}${a.addr ? ' (' + a.addr + ')' : ''} nhận file`, 'ok'); } }
+    else if (!/^\$ |^Multi-send code|^\s|^\[kết thúc|^bench:/.test(ln)) s.error = errText(ln);
+  });
+  return s;
+}
+// croc --approve asks "Cho "an" (1.2.3.4) nhận file? (y/N)"; main.go logs
+// the question with " → cho nhận" or " → từ chối" once answered.
+const APPROVED = /^(.*\(y\/N\)) → (cho nhận|từ chối)$/;
+function askWho(q) {
+  const m = /^Cho "((?:[^"\\]|\\.)*)" \((.*)\) nhận file\? \(y\/N\)$/.exec(q || '');
+  if (!m) return { name: q || '', addr: '' };
+  let name = m[1]; try { name = JSON.parse('"' + m[1] + '"'); } catch {}
+  return { name: name || 'Người nhận không đặt tên', addr: m[2] };
+}
+function approveHTML(j) {
+  const a = askWho(j.prompt);
+  return `<div class="callout ask top" role="alert"><span class="grow"><b>${esc(a.name)}</b>${a.addr ? ' (' + esc(a.addr) + ')' : ''} đã nhập đúng code và muốn nhận file.</span>
+    <button class="btn sm" onclick="answer(${j.id}, false)">Từ chối</button><button class="btn sm" style="background:var(--ink);border-color:var(--ink);color:#fff" onclick="answer(${j.id}, true)">Cho nhận</button></div>`;
+}
+async function answer(id, yes) {
+  try { await api(`/api/jobs/${id}/answer`, { method:'POST', body: JSON.stringify({ yes }) }); } catch (e) { toast(e.message); }
+  tick();
+}
+
+function parseRecv(lines, times) {
+  const s = { state:'connect', file:'', pct:0, done:0, size:0, route:'hub', resumed:0, resumedTxt:'', speed:'', saved:[], error:'', other:'', events:[], senderGone:false };
+  const ev = (i, text, cls) => s.events.push({ t: times[i] || 0, text, cls });
+  lines.forEach((ln, i) => {
+    let m;
+    const prevOther = s.other; s.other = '';
+    if (/^Đang chờ người gửi/.test(ln)) { s.state = 'connect'; }
+    // The sender is in the room; with --approve it answers only once a
+    // person clicks, so a long wait here means "waiting for approval".
+    else if (/^Đã gặp người gửi/.test(ln)) { s.state = 'auth'; s.authAt = times[i] || 0; ev(i, 'Đã gặp người gửi, đang xác thực code', ''); }
+    else if (/^Đã vào phòng/.test(ln)) { s.state = 'wait'; ev(i, 'Đã vào phòng và xác thực với người gửi', ''); }
+    else if ((m = /^(.+): (\d+)% \((\d+) \/ (\d+) bytes\)$/.exec(ln))) { if (s.state !== 'run') ev(i, 'Bắt đầu nhận ' + m[1], s.route === 'hub' ? 'hub' : 'p2p'); s.state = 'run'; s.file = m[1]; s.pct = +m[2]; s.done = +m[3]; s.size = +m[4]; }
+    else if ((m = /^Nối tiếp: đã có sẵn (.+?) từ/.exec(ln))) { s.resumedTxt = m[1]; s.resumed = parseSize(m[1]); ev(i, `Tải tiếp: đã có sẵn ${m[1]} từ lần trước`, 'warn'); }
+    else if (/^Chuyển sang nhận qua croc 1-1/.test(ln)) { s.route = '1-1'; s.state = 'run'; ev(i, 'Người gửi chuyển bạn sang croc 1-1', 'p2p'); }
+    else if ((m = /^croc 1-1 đi qua (.+)$/.exec(ln))) { const c = pathCode(m[1]); s.route = '1-1' + (c ? '/' + c : ''); s.state = 'run'; ev(i, 'Croc 1-1 đi qua ' + m[1], 'p2p'); }
+    else if (/^Quay lại nhận qua hub/.test(ln)) { s.route = 'hub'; ev(i, 'Quay lại nhận qua relay (croc 1-1 không nhanh hơn)', 'hub'); }
+    else if ((m = /^Đã nhận (.+?) trong ([\d.]+) s \(([\d.]+) Mbit\/s\)/.exec(ln))) { s.got = m[1]; s.secs = m[2]; s.speed = m[3]; s.pct = 100; }
+    else if (/^Đã nhận xong qua croc 1-1/.test(ln)) { s.pct = 100; }
+    else if ((m = /^Đã lưu: (.*)$/.exec(ln))) { s.saved.push(m[1]); }
+    else if ((m = /^bench: role=recv .*route=(\S+) path=(\S+) bytes=(\d+) resumed=(\d+) seconds=([\d.]+) mbps=([\d.]+) result=(\S+)/.exec(ln))) {
+      if (m[1] === 'direct') s.route = '1-1' + (m[2] !== '-' ? '/' + m[2] : '');
+      s.total = +m[3]; s.resumed = +m[4] || s.resumed; s.speed = m[6]; s.result = m[7];
+      // croc prints progress only every few seconds: its final count is the real one.
+      if (s.size) { s.done = Math.min(s.size, s.resumed + s.total); s.pct = Math.floor(s.done * 100 / s.size); }
+      if (m[7] === 'done') { s.state = 'done'; s.pct = 100; ev(i, `Nhận xong, ${m[6]} Mbit/s`, 'ok'); }
+    }
+    else if (/sender-gone/i.test(ln)) { s.senderGone = true; s.error = errText(ln); ev(i, 'Người gửi đã rời phòng; file dở được giữ lại', 'bad'); }
+    else if (/session rejected: /.test(ln)) { s.error = errText(ln); ev(i, s.error, 'bad'); }
+    else if (/^\$ |^\[kết thúc|^bench:/.test(ln)) s.other = prevOther;
+    else if (/error|rejected|lỗi|không thể|thất bại|locked|refused|wrong|password|forcibly closed|connection reset|^hub:/i.test(ln)) { s.error = errText(ln); s.other = ''; }
+    // Anything else is a line this page does not know, such as a new error:
+    // the last one is shown if croc fails without a known error.
+    else s.other = ln;
+  });
+  return s;
+}
+
+/* ---------- the room diagram ---------- */
+function roomSVG(j, s, peers) {
+  const want = Math.max(j.want || 0, peers.length);
+  const rows = Math.max(want, 1);
+  const rowH = 66, W = 900, H = Math.max(210, rows * rowH + 30);
+  const sx = 92, hx = 410, rx = 640, cy = H / 2;
+  const ys = Array.from({ length: rows }, (_, i) => rows === 1 ? cy : 30 + rowH / 2 + i * ((H - 60 - rowH) / (rows - 1)));
+  const live = j.running;
+  let wires = '', nodes = '';
+  // sender -> relay
+  const upCls = s.uploaded || s.bench ? 'hub' : (live ? 'hub flow' : 'idle');
+  wires += `<path class="wire ${upCls}" d="M${sx + 34} ${cy} L${hx - 52} ${cy}"/>`;
+  wires += `<text x="${(sx + hx) / 2 - 8}" y="${cy - 12}" text-anchor="middle">${s.uploaded || s.bench ? 'đã tải lên đủ' : live ? 'đang tải lên' : ''}</text>`;
+  ys.forEach((y, i) => {
+    const p = peers[i];
+    if (!p) {
+      wires += `<path class="wire ghost" d="M${hx + 52} ${cy} C ${hx + 140} ${cy}, ${rx - 120} ${y}, ${rx - 16} ${y}"/>`;
+      nodes += `<circle cx="${rx}" cy="${y}" r="13" fill="#fff" stroke="var(--line-2)" stroke-dasharray="3 3"/>`
+        + `<text x="${rx + 26}" y="${y + 4}">${live ? 'Chỗ trống, đang chờ người vào' : 'Không ai dùng chỗ này'}</text>`;
+      return;
+    }
+    const p2p = isP2P(p.route), done = p.state === 'done', bad = ['failed','left','rejected','gone'].includes(p.state);
+    const active = live && p.state === 'run';
+    const cls = bad ? 'bad' : (p.state === 'wait' || p.state === 'auth' || p.state === 'ask') ? 'idle' : (p2p ? 'p2p' : 'hub') + (active ? ' flow' : '');
+    if (p2p) {
+      // croc 1-1 bypasses the relay: an arc from the sender straight to the receiver
+      const top = y <= cy;
+      const bend = top ? Math.min(y, cy) - 70 : Math.max(y, cy) + 70;
+      wires += `<path class="wire ghost" d="M${hx + 52} ${cy} C ${hx + 140} ${cy}, ${rx - 120} ${y}, ${rx - 16} ${y}"/>`;
+      wires += `<path class="wire ${cls}" d="M${sx + 34} ${cy + (top ? -18 : 18)} C ${sx + 120} ${bend}, ${rx - 200} ${bend}, ${rx - 16} ${y}"/>`;
+    } else {
+      wires += `<path class="wire ${cls}" d="M${hx + 52} ${cy} C ${hx + 140} ${cy}, ${rx - 120} ${y}, ${rx - 16} ${y}"/>`;
+    }
+    const ring = done ? 'var(--p2p)' : bad ? 'var(--bad)' : p2p ? 'var(--p2p)' : 'var(--hub)';
+    const pct = Math.max(0, Math.min(100, p.pct || 0));
+    const C = 2 * Math.PI * 13;
+    nodes += `<circle cx="${rx}" cy="${y}" r="13" fill="#fff" stroke="var(--line)" stroke-width="4"/>`
+      + `<circle cx="${rx}" cy="${y}" r="13" fill="none" stroke="${ring}" stroke-width="4" stroke-dasharray="${C * pct / 100} ${C}" transform="rotate(-90 ${rx} ${y})" style="transition:stroke-dasharray .6s"/>`
+      + (done ? `<path d="M${rx - 5} ${y} l3.5 3.5 l6.5 -7" stroke="var(--p2p)" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>` : '')
+      + `<text class="nm" x="${rx + 26}" y="${y - 3}">${esc(p.name || p.addr || 'Người nhận ' + p.id)}</text>`
+      + `<text x="${rx + 26}" y="${y + 14}">${esc(routeName(p.route))}  ${p.state === 'run' ? pct + '%' : done ? 'xong' : esc(stateWord(p.state))}${p.speed && !bad ? '  ' + p.speed + ' Mbit/s' : ''}</text>`;
+  });
+  // sender node
+  nodes += `<rect x="${sx - 34}" y="${cy - 30}" width="68" height="60" rx="12" fill="var(--ink)"/>`
+    + `<path d="M${sx} ${cy + 9} V ${cy - 9} M ${sx - 7} ${cy - 2} L ${sx} ${cy - 9} L ${sx + 7} ${cy - 2}" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<text class="nm" x="${sx}" y="${cy + 50}" text-anchor="middle">Người gửi</text>`
+    + `<text x="${sx}" y="${cy + 66}" text-anchor="middle">${esc(s.total || '')}</text>`;
+  // relay with its disk buffer
+  const fill = s.uploaded || s.bench ? 1 : (live ? 0.5 : 0);
+  nodes += `<rect x="${hx - 52}" y="${cy - 40}" width="104" height="80" rx="12" fill="#fff" stroke="var(--hub)" stroke-width="2"/>`
+    + `<text class="big" x="${hx}" y="${cy - 18}" text-anchor="middle">Relay</text>`
+    + `<rect x="${hx - 34}" y="${cy - 4}" width="68" height="12" rx="3" fill="var(--hub-soft)"/>`
+    + `<rect x="${hx - 34}" y="${cy - 4}" width="${68 * fill}" height="12" rx="3" fill="var(--hub)" style="transition:width .6s"/>`
+    + `<text x="${hx}" y="${cy + 27}" text-anchor="middle">bộ đệm đĩa</text>`
+    + `<text x="${hx}" y="${cy + 60}" text-anchor="middle">${esc(j.relay || 'relay croc công cộng')}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Sơ đồ phòng: người gửi, relay và ${peers.length} người nhận">${wires}${nodes}</svg>`;
+}
+
+const stateMap = {
+  auth:['Đang xác thực','idle'], ask:['Chờ bạn duyệt','idle'], wait:['Chờ dữ liệu','idle'], run:['Đang nhận','run'], done:['Xong','ok'],
+  failed:['Lỗi','bad'], left:['Mất kết nối','bad'], rejected:['Bị từ chối','bad'], gone:['Rời đi','bad'],
+};
+const stateWord = st => (stateMap[st] || [st])[0];
+
+function sessionState(j, okWhen) {
+  if (j.running) return ['Đang chạy', 'run'];
+  if (j.stopped) return ['Đã dừng', 'warn'];
+  return j.exit === 0 ? [okWhen, 'ok'] : ['Lỗi, mã ' + j.exit, 'bad'];
+}
+function eventsHTML(events) {
+  if (!events.length) return `<ol class="events"><li class="none">Chưa có sự kiện.</li></ol>`;
+  return `<ol class="events">${events.slice().reverse().map(e => `<li><time>${clock(e.t)}</time><span class="d ${e.cls}"></span><span>${esc(e.text)}</span></li>`).join('')}</ol>`;
+}
+
+function renderSend(j, v) {
+  const s = parseSend(v.lines, v.times);
+  const peers = s.order.map(id => s.peers[id]).filter(p => !p.replaced && p.state !== 'gone');
+  // The open --approve question names one receiver still authenticating:
+  // show that row as waiting for this user, with the name it asked for.
+  if (j.prompt) {
+    const a = askWho(j.prompt);
+    const p = peers.find(p => p.state === 'auth' && p.addr === a.addr) || peers.find(p => p.state === 'auth');
+    if (p) { p.state = 'ask'; p.name ||= a.name; }
+  }
+  const done = peers.filter(p => p.state === 'done').length;
+  const onP2P = peers.filter(p => isP2P(p.route)).length;
+  const [stTxt, stCls] = sessionState(j, done >= (j.want || 1) ? 'Đã gửi xong' : 'Đã kết thúc');
+  const relayArg = j.relay ? ` --relay ${j.relay}` : '';
+  const cmd = `croc${relayArg} --out <thư mục> --multi`;
+  const failed = !j.running && j.exit !== 0 && !j.stopped;
+  const failMsg = s.error || 'croc dừng với mã lỗi ' + j.exit + '. Xem nhật ký croc bên dưới.';
+  const uploadTxt = s.bench ? s.bench.ratio + '×' : s.uploaded ? (peers.some(p => isP2P(p.route)) ? '1 lần + 1-1' : '1 lần') : j.running ? 'đang tải' : '–';
+  const rows = peers.map(p => {
+    const [t, c] = stateMap[p.state] || [p.state, 'idle'];
+    const p2p = isP2P(p.route);
+    const fillCls = ['failed','left','rejected'].includes(p.state) ? 'bad' : (p.state === 'run' || p.state === 'done') ? (p2p ? 'p2p' : '') : 'idle';
+    return `<tr>
+      <td class="who"><b>${esc(p.name || 'Người nhận ' + p.id)}</b><span>${esc(p.addr)}${p.rejoin ? ', đã vào lại' : ''}</span></td>
+      <td><span class="tag ${p2p ? 'p2p' : 'hub'}">${esc(routeName(p.route))}</span>${p.moved && p.why ? `<span class="why">${esc(p.why)}</span>` : ''}</td>
+      <td><div class="meter"><div class="track"><i class="fill ${fillCls}" style="width:${p.pct}%"></i></div><span class="p">${p.pct}%</span></div></td>
+      <td class="num">${p.speed ? esc(p.speed) + ' Mbit/s' : '–'}</td>
+      <td><span class="st ${c}">${t}</span>${!p.moved && p.why ? `<span class="why">${esc(p.why)}</span>` : ''}</td></tr>`;
+  }).join('');
+  return `
+    <div class="sess-head">
+      <div class="kind send"><svg width="18" height="18" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="t"><h3>${esc(j.label)}</h3><div class="sub">${esc(routeLabel(j.route))}, ${esc(j.relay || 'relay croc công cộng')}</div></div>
+      <span class="state ${stCls}">${stTxt}</span>
+      ${j.running ? `<button class="btn sm stop" onclick="stopJob(${j.id})">Dừng gửi</button>` : ''}
+    </div>
+    ${failed ? `<div class="callout bad top" role="alert"><span class="grow">${esc(failMsg)}</span></div>` : ''}
+    ${j.prompt ? approveHTML(j) : ''}
+    ${failed && !s.total ? '' : `${j.running ? `<div class="share"><span class="code">${esc(j.code)}</span><button class="btn sm" onclick='copy(${attr(j.code)},"Đã copy code")'>Copy code</button><button class="btn sm" onclick='copy(${attr("CROC_SECRET=" + j.code + " " + cmd)},"Đã copy lệnh")'>Copy lệnh nhận</button><span class="grow">Gửi code này cho người nhận${j.relay ? ', kèm relay ' + esc(j.relay) : ''}. Họ mở tab Nhận và dán vào.</span></div>` : ''}
+    <div class="figures">
+      <div><div class="v">${done}<span style="color:var(--faint)"> / ${j.want || '?'}</span></div><div class="k">người nhận xong</div></div>
+      <div><div class="v">${uploadTxt}</div><div class="k">người gửi tải lên relay</div></div>
+      <div><div class="v">${onP2P}</div><div class="k">người đang dùng croc 1-1</div></div>
+      <div><div class="v">${s.bench ? s.bench.secs + ' s' : dur(j.elapsedMs)}</div><div class="k">${s.bench ? 'tổng thời gian, ' + s.bench.mbps + ' Mbit/s' : 'đã chạy'}</div></div>
+    </div>
+    <div class="room">${roomSVG(j, s, peers)}</div>
+    <div class="legend"><span><i style="background:var(--hub)"></i>nhận từ bộ đệm của relay</span><span><i style="background:var(--p2p)"></i>croc 1-1, không qua relay của nhóm</span><span><i style="background:var(--line-2)"></i>chưa có dữ liệu</span><span><i style="background:var(--bad)"></i>lỗi hoặc mất kết nối</span></div>
+    <div class="split">
+      <div><h4>Người nhận</h4>${peers.length ? `<table class="rx"><thead><tr><th>Tên</th><th>Đường đi</th><th style="width:30%">Tiến độ</th><th>Tốc độ</th><th>Trạng thái</th></tr></thead><tbody>${rows}</tbody></table>` : `<ol class="events"><li class="none">Chưa ai vào. Gửi code cho người nhận; dữ liệu đã được tải lên relay trong lúc chờ.</li></ol>`}</div>
+      <div><h4>Diễn biến</h4>${eventsHTML(s.events)}</div>
+    </div>`}`;
+}
+const shortPath = p => { const parts = String(p || '').split(/[\\/]/).filter(Boolean); return parts.length > 3 ? parts[0] + '\\…\\' + parts.slice(-2).join('\\') : p; };
+const routeLabel = r => ({ auto:'Tự động chọn đường', hub:'Chỉ qua relay', direct:'Croc 1-1 cho mọi người' }[r] || 'Tự động chọn đường');
+
+function renderRecv(j, v) {
+  const s = parseRecv(v.lines, v.times);
+  const st = !j.running ? (j.exit === 0 ? 'done' : j.stopped ? 'stopped' : 'failed') : s.state;
+  const [stTxt, stCls] = sessionState(j, 'Đã nhận xong');
+  const p2p = isP2P(s.route);
+  // Checking the code takes under a second; longer means the sender must approve.
+  const approving = st === 'auth' && j.elapsedMs - (s.authAt || 0) > 3000;
+  const head = { connect:'Đang tìm người gửi', auth: approving ? 'Đang chờ người gửi cho nhận' : 'Đã gặp người gửi, đang xác thực code', wait:'Đã vào phòng, chờ dữ liệu', run: p2p ? 'Đang nhận qua croc 1-1' : 'Đang nhận', done:'Đã nhận xong', failed:'Chưa nhận xong', stopped:'Đã dừng' }[st];
+  const later = Object.values(sessions).some(x => x.job.kind === 'recv' && x.job.id > j.id && x.job.out === j.out);
+  const pct = st === 'done' ? 100 : s.pct;
+  const oldPct = s.size && s.resumed ? Math.min(100, s.resumed / s.size * 100) : 0;
+  const fillCls = st === 'failed' ? 'bad' : (st === 'run' || st === 'done') ? (p2p ? 'p2p' : '') : 'idle';
+  // croc prints its error last; a line this page does not know is still shown.
+  const failMsg = (s.other && errText(s.other)) || s.error || (s.senderGone ? 'Người gửi đã rời phòng.' : 'croc dừng với mã lỗi ' + j.exit + '. Xem nhật ký croc bên dưới.');
+  const endMsg = st === 'failed' ? failMsg : (s.error || 'Đã dừng giữa chừng.');
+  return `
+    <div class="sess-head">
+      <div class="kind recv"><svg width="18" height="18" viewBox="0 0 16 16"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="t"><h3>${esc(j.name ? 'Nhận với tên ' + j.name : 'Nhận file')}</h3><div class="sub" title="${esc(j.out)}">Lưu vào ${esc(shortPath(j.out))}</div></div>
+      <span class="state ${stCls}">${stTxt}</span>
+      ${j.running ? `<button class="btn sm stop" onclick="stopJob(${j.id})">Dừng nhận</button>` : ''}
+    </div>
+    <div class="rx-body">
+      <div class="rx-line"><span class="what">${esc(head)}${s.file ? ': ' + esc(s.file) : ''}</span><span class="amt">${s.size ? fmtSize(s.done) + ' / ' + fmtSize(s.size) : ''}</span></div>
+      <div class="meter"><div class="track lg">${oldPct ? `<i class="old" style="width:${oldPct}%" title="Đã có từ lần trước"></i>` : ''}<i class="fill ${fillCls}" style="width:${pct}%"></i></div><span class="p">${pct}%</span></div>
+      <div class="facts">
+        <div><span>Đường đi </span><span class="tag ${p2p ? 'p2p' : 'hub'}">${esc(routeName(s.route))}</span></div>
+        ${s.resumed ? `<div><span>Có sẵn từ lần trước </span><b>${fmtSize(s.resumed)}</b></div>` : ''}
+        ${s.speed && +s.speed > 0 ? `<div><span>Tốc độ </span><b>${esc(s.speed)} Mbit/s</b></div>` : ''}
+        ${s.secs ? `<div><span>Thời gian </span><b>${esc(s.secs)} s</b></div>` : ''}
+        <div><span>Code </span><b>${esc(j.code)}</b></div>
+      </div>
+      ${st === 'run' && p2p && !s.pct ? `<div style="margin-top:8px;font-size:12.5px;color:var(--mute)">Croc 1-1 không báo tiến độ về đây; người gửi thấy tiến độ của bạn trên máy họ.</div>` : ''}
+    </div>
+    ${j.running && st === 'connect' && j.elapsedMs > 10000 ? `<div class="callout warn"><span class="grow">Chưa thấy người gửi nào dùng code này trên relay ${esc(j.relay || '')}. Kiểm tra code, relay và mật khẩu relay giống người gửi. Nếu người gửi đã gửi xong cho đủ người, phòng đã đóng: nhờ họ gửi lại.</span></div>` : ''}
+    ${j.running && approving ? `<div class="callout ask"><span class="grow">Người gửi đã thấy bạn. Họ đang bật chế độ duyệt từng người nhận nên bạn cần chờ họ bấm <b>Cho nhận</b>. Nếu chờ lâu, hãy nhắn người gửi.</span></div>` : ''}
+    ${s.saved.length ? `<div class="callout ok"><span class="grow">Đã lưu <code>${esc(s.saved[s.saved.length - 1])}</code>${s.saved.length > 1 ? ' và ' + (s.saved.length - 1) + ' file khác' : ''}</span><button class="btn sm" onclick='openPath(${attr(s.saved[s.saved.length - 1])})'>Mở thư mục</button></div>` : ''}
+    ${(st === 'failed' || st === 'stopped') && later ? `<div class="callout warn"><span class="grow">${esc(endMsg)} Phần đã nhận được dùng lại ở phiên nhận sau.</span></div>` : ''}
+    ${(st === 'failed' || st === 'stopped') && !later ? `<div class="callout ${st === 'failed' ? 'bad' : 'warn'}"><span class="grow">${esc(endMsg)}${(s.done || s.pct) ? ' Phần đã nhận vẫn còn trong thư mục; nhận lại để tải tiếp.' : ''}</span><button class="btn sm" onclick="again(${j.id})">${(s.done || s.pct) ? 'Nhận tiếp' : 'Thử lại'}</button></div>` : ''}
+`;
+}
+
+/* ---------- feed ---------- */
+function emptyHTML() {
+  return `<div class="empty">
+    <svg viewBox="0 0 640 120" width="100%" style="max-width:560px;display:block" aria-hidden="true">
+      <rect x="20" y="36" width="56" height="48" rx="10" fill="#16212c"/><path d="M48 68V52M42 58l6-6 6 6" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M80 60H262" stroke="#2f5bd3" stroke-width="2.5"/><rect x="266" y="30" width="96" height="60" rx="10" fill="#fff" stroke="#2f5bd3" stroke-width="2"/>
+      <text x="314" y="56" text-anchor="middle" font-family="Bahnschrift, Segoe UI" font-size="13" fill="#16212c">Relay</text><rect x="288" y="64" width="52" height="9" rx="2" fill="#2f5bd3"/>
+      <path d="M362 60C420 60 440 22 520 22M362 60H520" stroke="#2f5bd3" stroke-width="2.5" fill="none"/><path d="M76 84C140 118 440 118 520 98" stroke="#0e8577" stroke-width="2.5" fill="none" stroke-dasharray="8 6"/>
+      <circle cx="532" cy="22" r="10" fill="#fff" stroke="#2f5bd3" stroke-width="3"/><circle cx="532" cy="60" r="10" fill="#fff" stroke="#2f5bd3" stroke-width="3"/><circle cx="532" cy="98" r="10" fill="#fff" stroke="#0e8577" stroke-width="3"/>
+    </svg>
+    <h3>Chưa có phiên nào</h3>
+    <p>Chọn file ở bảng bên trái và bấm Bắt đầu gửi, hoặc chuyển sang Nhận nếu bạn có code. Có thể mở vài phiên nhận cùng lúc trên một máy để thử.</p>
+    <div class="feats">
+      <div><b>Tải lên một lần</b><span>Relay giữ file trên đĩa và phát cho từng người, nên người gửi chỉ tải lên đúng một lần dù có bao nhiêu người nhận.</span></div>
+      <div><b>Mỗi người một tốc độ</b><span>Người chậm không kéo người nhanh. Ai vào muộn vẫn nhận từ bộ đệm, kể cả khi người gửi đã tải lên xong.</span></div>
+      <div><b>Đứt mạng thì tải tiếp</b><span>Nhận lại vào cùng thư mục, chỉ phần còn thiếu được tải.</span></div>
+      <div><b>Tự chọn đường</b><span>Người nhận được chuyển sang croc 1-1 (LAN, trực tiếp) khi nhanh hơn relay, và được đưa về nếu không lợi.</span></div>
+    </div>
+  </div>`;
+}
+
+function renderSession(j) {
+  let v = sessions[j.id];
+  if (!v) {
+    const el = document.createElement('section'); el.className = 'sess';
+    el.innerHTML = j.kind === 'send'
+      ? `<div class="body"></div><details class="raw"><summary>Nhật ký croc</summary><pre></pre></details>`
+      : `<div class="body"></div><details class="raw"><summary>Diễn biến và nhật ký croc</summary><div class="evs"></div><pre></pre></details>`;
+    if (!Object.keys(sessions).length) $('feed').innerHTML = '';
+    $(j.kind === 'send' ? 'feed-send' : 'feed-recv').prepend(el);
+    v = sessions[j.id] = { el, lines:[], times:[], job:j };
+  }
+  v.job = j;
+  const body = v.el.querySelector('.body');
+  const openDetails = [...body.querySelectorAll('details')].map(d => d.open);
+  const scrolls = [...body.querySelectorAll('ol.events')].map(o => o.scrollTop);
+  body.innerHTML = j.kind === 'send' ? renderSend(j, v) : renderRecv(j, v);
+  body.querySelectorAll('details').forEach((d, i) => { if (openDetails[i]) d.open = true; });
+  body.querySelectorAll('ol.events').forEach((o, i) => { if (scrolls[i]) o.scrollTop = scrolls[i]; });
+  const evs = v.el.querySelector(':scope > details .evs');
+  if (evs) evs.innerHTML = eventsHTML(parseRecv(v.lines, v.times).events);
+  // A failed session opens its croc log once, so the cause is in view.
+  if (!j.running && j.exit !== 0 && !j.stopped && !v.logOpened) {
+    v.logOpened = true;
+    const d = v.el.querySelector(':scope > details.raw'); d.open = true;
+    const p = d.querySelector('pre'); p.textContent = v.lines.join('\n'); p.scrollTop = p.scrollHeight;
+  }
+  const pre = v.el.querySelector(':scope > details pre');
+  const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+  pre.textContent = v.lines.join('\n');
+  if (atEnd) pre.scrollTop = pre.scrollHeight;
+  $('clear').hidden = !Object.values(sessions).some(x => !x.job.running);
+}
+
+async function pull(j, v) {
+  const from = Math.max(0, v.lines.length - 1); // the last line may be a redrawn progress line
+  const r = await api(`/api/jobs/${j.id}/log?from=${from}`);
+  v.lines.length = from; v.times.length = from;
+  v.lines.push(...r.lines); v.times.push(...(r.times || []));
+}
+async function stopJob(id) { await api(`/api/jobs/${id}/stop`, { method:'POST' }); tick(); }
+async function openPath(p) { try { await api('/api/open', { method:'POST', body: JSON.stringify({ path:p }) }); } catch (e) { toast(e.message); } }
+async function clearDone() {
+  await api('/api/jobs/clear', { method:'POST' });
+  for (const id in sessions) if (!sessions[id].job.running) { sessions[id].el.remove(); delete sessions[id]; }
+  if (!Object.keys(sessions).length) $('feed').innerHTML = emptyHTML();
+  $('clear').hidden = true;
+}
+function again(id) {
+  const j = sessions[id].job;
+  $('relay').value = j.relay; $('code').value = j.code; $('name').value = j.name; $('out').value = j.out;
+  setMode('recv'); start('recv');
+}
+
+async function tick() {
+  clearTimeout(tick.t);
+  try {
+    const jobs = await api('/api/jobs');
+    $('conn').innerHTML = `<span class="led"></span><span title="${esc(ui.croc)}">Sẵn sàng${jobs.some(j => j.running) ? ', ' + jobs.filter(j => j.running).length + ' phiên đang chạy' : ''}</span>`;
+    const asking = jobs.filter(j => j.prompt).length;
+    document.title = (asking ? `(${asking} chờ duyệt) ` : '') + 'croc multi-send';
+    let added = false;
+    for (const j of jobs) {
+      const v = sessions[j.id];
+      if (!v || j.running || v.job.running || v.lines.length < j.lines) {
+        if (!v) { renderSession(j); added = true; }
+        await pull(j, sessions[j.id]);
+        renderSession(j);
+      } else if (v.job.elapsedMs !== j.elapsedMs && j.running) renderSession(j);
+    }
+    // A new session can make an older, ended one out of date (its "Nhận tiếp").
+    if (added) for (const id in sessions) if (!sessions[id].job.running) renderSession(sessions[id].job);
+  } catch (e) { $('conn').innerHTML = `<span class="led off"></span><span>Mất kết nối tới multi-ui, hãy chạy lại multi-ui</span>`; }
+  tick.t = setTimeout(tick, 700);
+}
+
+(async function init() {
+  $('feed').innerHTML = emptyHTML();
+  renderFiles();
+  setMode(localStorage.mode || 'send');
+  $('relay').value = localStorage.relay || DEFAULT_RELAY; $('pass').value = localStorage.pass || '';
+  $('out').value = localStorage.out || '';
+  $('name').value = localStorage.name || '';
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closePicker();
+    if (e.key === 'Backspace' && $('picker').classList.contains('on') && e.target.tagName !== 'INPUT') { e.preventDefault(); pickerBack(); }
+  });
+  $('approve').checked = localStorage.approve === '1';
+  try { const i = await api('/api/info'); ui.croc = i.croc; $('code').value = i.code; if (i.os !== 'windows') $('out').placeholder = '~/Downloads/croc'; } catch {}
+  tick();
+})();
+</script>
+</body>
+</html>

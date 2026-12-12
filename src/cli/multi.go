@@ -223,8 +223,23 @@ func resolveMultiReceiveCode(goos, arg, envSecret string, classic bool) (code st
 	return arg, false
 }
 
+// recvUIPlainEvery is how often the receiver prints a progress line when
+// stderr is not a terminal.
+var recvUIPlainEvery = plainProgressEvery(5 * time.Second)
+
+// plainProgressEvery is the period of plain progress lines: def, unless
+// CROC_PROGRESS_EVERY holds a Go duration of at least 100ms. A program that
+// reads croc's output live, such as tools/multi-ui, sets it to update sooner.
+func plainProgressEvery(def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("CROC_PROGRESS_EVERY")); err == nil && d >= 100*time.Millisecond {
+		return d
+	}
+	return def
+}
+
 // recvUI draws the receiver's output on stderr: status lines, and a progress
-// bar on a terminal or a plain line every 5 s otherwise (no "\r" in logs).
+// bar on a terminal or a plain line every recvUIPlainEvery otherwise (no "\r"
+// in logs).
 // multirecv.Receive calls it from one goroutine only.
 type recvUI struct {
 	w           io.Writer
@@ -256,7 +271,7 @@ func (u *recvUI) joined(s multirecv.Session) {
 
 func (u *recvUI) progress(bytes, total int64) {
 	if !u.tty {
-		if now := time.Now(); now.Sub(u.lastPlain) >= 5*time.Second || bytes == total {
+		if now := time.Now(); now.Sub(u.lastPlain) >= recvUIPlainEvery || bytes == total {
 			u.lastPlain = now
 			pct := 100.0
 			if total > 0 {
