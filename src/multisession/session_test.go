@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"github.com/schollz/croc/v11/src/multihub"
 	"github.com/schollz/croc/v11/src/multisession"
 	"github.com/schollz/croc/v11/src/multispool"
@@ -78,5 +79,60 @@ func TestDoneToken(t *testing.T) {
 	}
 	if multisession.CheckDoneToken(bytes.Repeat([]byte{2}, 32), 2, a) {
 		t.Fatal("a token from another session was accepted")
+	}
+}
+
+func TestSessionChunkedManifest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	hub := multihub.New(multihub.Config{MaxReceivers: 2, StallTimeout: time.Second, Spool: multispool.Config{Dir: t.TempDir()}})
+	connect := func(role multiwire.Role) *multisession.Link {
+		t.Helper()
+		c, s := multihub.Pipe()
+		go hub.Serve("multi:chunked", s)
+		l, e := multisession.NewLink(ctx, c, role, 2, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+
+	const nFiles = 1500
+	files := make([]multisession.FileEntry, nFiles)
+	var total int64
+	for i := range nFiles {
+		sz := int64(1024 + i)
+		files[i] = multisession.FileEntry{Idx: i, Path: fmt.Sprintf("folder/subdir-%02d/file-%04d.bin", i%20, i), Size: sz}
+		total += sz
+	}
+	session := multisession.Session{
+		DataKey:   bytes.Repeat([]byte{9}, 32),
+		ChunkSize: multiwire.ChunkSize,
+		Files:     files,
+		TotalSize: total,
+	}
+
+	sender := connect(multiwire.RoleSender)
+	recv := connect(multiwire.RoleReceiver)
+	joined, e := sender.RecvContext(ctx)
+	if e != nil || joined.Type != multiwire.TypeMemberJoined {
+		t.Fatalf("join: %v %v", joined, e)
+	}
+	id := binary.LittleEndian.Uint16(joined.Payload)
+
+	sent := make(chan error, 1)
+	go func() {
+		sent <- multisession.AuthorizeReceiver(ctx, sender, "room-correct-words", id, session, nil)
+	}()
+	got, e := multisession.JoinSession(ctx, recv, "room-correct-words", "peer")
+	if sendErr := <-sent; sendErr != nil {
+		t.Fatalf("AuthorizeReceiver: %v", sendErr)
+	}
+	if e != nil {
+		t.Fatalf("JoinSession: %v", e)
+	}
+	if len(got.Files) != nFiles || got.Files[nFiles-1].Path != files[nFiles-1].Path || !multisession.CheckDoneToken(session.DataKey, id, got.DoneToken) {
+		t.Fatalf("round-tripped session mismatch: got %d files", len(got.Files))
 	}
 }

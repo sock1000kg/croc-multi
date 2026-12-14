@@ -234,7 +234,69 @@ func AuthorizeReceiver(ctx context.Context, l *Link, code string, id uint16, ses
 	if e != nil {
 		return e
 	}
-	return l.Send(multiwire.Frame{Type: multiwire.TypeDirect, To: id, Payload: encrypted})
+	return sendEncryptedSession(l, id, encrypted)
+}
+
+const (
+	maxSessionPartBytes = 40 * 1024 // ~54 KB base64+JSON, safely under multiwire.MaxFrame (64 KB)
+	maxSessionParts     = 256       // up to ~10 MiB encrypted manifest
+)
+
+type sessionPart struct {
+	Type  string `json:"t"`
+	Idx   int    `json:"i"`
+	Total int    `json:"n"`
+	Bytes []byte `json:"b"`
+}
+
+func sendEncryptedSession(l *Link, id uint16, encrypted []byte) error {
+	if len(encrypted) <= multiwire.MaxFrame-multiwire.HeaderSize {
+		return l.Send(multiwire.Frame{Type: multiwire.TypeDirect, To: id, Payload: encrypted})
+	}
+	total := (len(encrypted) + maxSessionPartBytes - 1) / maxSessionPartBytes
+	if total > maxSessionParts {
+		return errors.New("session manifest too large")
+	}
+	for i := range total {
+		start := i * maxSessionPartBytes
+		end := min(start+maxSessionPartBytes, len(encrypted))
+		b, err := json.Marshal(sessionPart{Type: "session-part", Idx: i, Total: total, Bytes: encrypted[start:end]})
+		if err != nil {
+			return err
+		}
+		if err := l.Send(multiwire.Frame{Type: multiwire.TypeDirect, To: id, Payload: b}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func recvEncryptedSession(ctx context.Context, l *Link, firstPayload []byte) ([]byte, error) {
+
+	// The sender can send one big session JSON or multiple session-parts, depending on the size of the manifest
+	// The max frame size is 64KB for multi -> if manifest too big, needs chunking by splitting into parts
+	var part sessionPart
+
+	// Checks if the session frame is split into multiple parts or not
+	if json.Unmarshal(firstPayload, &part) != nil || part.Type != "session-part" {
+		return firstPayload, nil
+	}
+	if part.Total <= 0 || part.Total > maxSessionParts || part.Idx != 0 {
+		return nil, errors.New("invalid session part")
+	}
+	buf := append([]byte(nil), part.Bytes...)
+	for i := 1; i < part.Total; i++ {
+		frame, err := l.RecvPeer(ctx, multiwire.SenderID)
+		if err != nil {
+			return nil, err
+		}
+		var next sessionPart
+		if err := json.Unmarshal(frame.Payload, &next); err != nil || next.Type != "session-part" || next.Idx != i || next.Total != part.Total {
+			return nil, errors.New("invalid session part")
+		}
+		buf = append(buf, next.Bytes...)
+	}
+	return buf, nil
 }
 
 // JoinSession is the receiver's side: run PAKE with the sender over l and
@@ -288,7 +350,11 @@ func JoinSession(ctx context.Context, l *Link, code, name string) (Session, erro
 	if json.Unmarshal(frame.Payload, &reject) == nil && reject.Type == "reject" {
 		return session, fmt.Errorf("session rejected: %s", reject.Reason)
 	}
-	plain, e := crypt.Decrypt(frame.Payload, keys.EncryptionKey)
+	encrypted, e := recvEncryptedSession(ctx, l, frame.Payload)
+	if e != nil {
+		return session, e
+	}
+	plain, e := crypt.Decrypt(encrypted, keys.EncryptionKey)
 	if e != nil {
 		return session, errors.New("session authentication failed")
 	}
