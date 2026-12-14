@@ -341,8 +341,10 @@ func TestDirectFailedBackToHub(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	child := newFakeChild(t, 1000)
-	f := startDirectSession(t, ctx, 1, RouteModeDirect, 4*multiwire.ChunkSize, time.Second)
-	r := f.join(1)
+	f := startDirectSession(t, ctx, 1, RouteModeAuto, 4*multiwire.ChunkSize, time.Second, func(o *SendOptions) {
+		o.publicHost = "203.0.113.7"
+	})
+	r := f.joinFrom(1, "203.0.113.7:51000")
 	id := r.link.MemberID()
 	f.wait("started", id)
 	r.expect(multiwire.ControlDirect)

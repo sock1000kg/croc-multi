@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// DefaultMaxDirect is the default limit on concurrent croc 1-1 child transfers
+// in the CLI. SendOptions.MaxDirect == 0 means unlimited.
+const DefaultMaxDirect = 4
+
 // SendOptions is everything the CLI (`croc send --receivers N ...`) passes to
 // Send. Shape is frozen in docs/contracts.md §5.4.
 type SendOptions struct {
@@ -18,6 +22,7 @@ type SendOptions struct {
 	ThrottleBps   int64              // 0 = không giới hạn
 	Progress      func(PeerProgress) // gọi mỗi khi có thay đổi từ từng người nhận
 	RouteMode     string             // --route: RouteModeAuto ("" too), RouteModeHub or RouteModeDirect (V1d)
+	MaxDirect     int                // maximum concurrent croc 1-1 child transfers (0 = unlimited)
 	Debug         bool               // keep the croc 1-1 child's output (multidirect.Options.Debug)
 	// DirectCode makes the code for a croc 1-1 child. The CLI makes one that
 	// maps to croc's fastest public relay, like `croc send`: on a slow relay

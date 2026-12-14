@@ -226,9 +226,9 @@ func (s *sendCoordinator) startPeer(e peerEvent) error {
 	}
 	if sl.member != 0 {
 		// A reconnect can win the race with the previous reader's leave.
-		sl.cancel()
-		delete(s.members, sl.member)
-		kick(s.link, sl.member)
+		oldMember := sl.member
+		s.detachMember(sl)
+		kick(s.link, oldMember)
 	}
 	sl.member = e.id
 	s.members[e.id] = sl
@@ -243,16 +243,16 @@ func (s *sendCoordinator) startPeer(e peerEvent) error {
 	// A slot already on 1-1 comes back to a fresh croc child with a new
 	// secret (D22); --route direct moves everyone right away (D23).
 	if s.plan.ok && (sl.route == RouteDirect || s.mode == RouteModeDirect) {
-		return s.moveDirect(sl, moveFixed)
+		return s.enqueueOrMoveDirect(sl, moveFixed)
 	}
 	// D26: behind the sender's router, croc 1-1 should find the LAN.
 	if s.plan.ok && s.mode == RouteModeAuto && !sl.lanTried && sameNetwork(s.opts.publicHost, e.host) {
-		return s.moveDirect(sl, moveLAN)
+		return s.enqueueOrMoveDirect(sl, moveLAN)
 	}
 	sl.route = RouteHub
 	if err := s.link.Send(multiwire.Frame{Type: multiwire.TypeStart, Payload: multiwire.StartPayload(e.id, k)}); err != nil {
 		return err
 	}
 	s.report(PeerProgress{ID: e.id, State: "started", Route: RouteHub, Total: s.session.TotalSize, Started: sl.started})
-	return nil
+	return s.drainDirectQueue()
 }

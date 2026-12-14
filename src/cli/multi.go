@@ -49,6 +49,11 @@ func multiSendFlags() []cli.Flag {
 			Value: multisend.RouteModeAuto,
 			Usage: "multi-send route: auto (move receivers to croc 1-1 when faster), hub (relay only) or direct (croc 1-1 for everyone)",
 		},
+		&cli.IntFlag{
+			Name:  "max-direct",
+			Value: multisend.DefaultMaxDirect,
+			Usage: "maximum concurrent croc 1-1 transfers (0 = unlimited)",
+		},
 	}
 }
 
@@ -89,6 +94,10 @@ func sendMulti(c *cli.Context) error {
 	if !multisend.ValidRouteMode(route) {
 		return fmt.Errorf("--route must be auto, hub or direct, got %q", route)
 	}
+	maxDirect := c.Int("max-direct")
+	if maxDirect < 0 {
+		return fmt.Errorf("--max-direct must be >= 0, got %d", maxDirect)
+	}
 	files := c.Args().Slice()
 
 	if c.String("text") != "" {
@@ -118,7 +127,7 @@ Or enable classic mode:      croc --classic
 
 	ui := newSendUI(receivers)
 	ui.startTicker()
-	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume, RouteMode: route, Debug: c.Bool("debug"), DirectCode: multiDirectCode})
+	err := multisend.Send(c.Context, multisend.SendOptions{Files: files, Receivers: receivers, Approve: approve, Relay: c.String("relay"), RelayPass: c.String("pass"), Code: code, Progress: ui.update, Pause: ui.pause, Resume: ui.resume, RouteMode: route, MaxDirect: maxDirect, Debug: c.Bool("debug"), DirectCode: multiDirectCode})
 	uiErr := err
 	if c.Context.Err() != nil {
 		// Ctrl+C: Send may have returned the closed link's error first.
