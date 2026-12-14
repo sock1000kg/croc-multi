@@ -527,7 +527,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	switch req.Kind {
 	case "send":
 		var files []string
-		for _, f := range strings.Split(req.Files, "\n") {
+		for f := range strings.SplitSeq(req.Files, "\n") {
 			if f = strings.Trim(strings.TrimSpace(f), `"'`); f != "" {
 				files = append(files, expandHome(f))
 			}
@@ -754,7 +754,7 @@ var words = []string{"apple", "river", "cloud", "tiger", "lemon", "stone", "pixe
 func newCode() string {
 	n, _ := rand.Int(rand.Reader, big.NewInt(9000))
 	parts := []string{strconv.Itoa(int(n.Int64()) + 1000)}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		k, _ := rand.Int(rand.Reader, big.NewInt(int64(len(words))))
 		parts = append(parts, words[k.Int64()])
 	}
