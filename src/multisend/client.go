@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -24,6 +25,9 @@ func Send(ctx context.Context, opts SendOptions) error {
 	// expanded.
 	if opts.Receivers < 1 || opts.Receivers > 255 || len(opts.Files) == 0 {
 		return errors.New("invalid files or receiver count")
+	}
+	if opts.MaxDirect < 0 {
+		return fmt.Errorf("invalid max-direct %d", opts.MaxDirect)
 	}
 
 	if opts.ThrottleBps != 0 {
@@ -70,7 +74,11 @@ func Send(ctx context.Context, opts SendOptions) error {
 	// StreamFiles, whose fileIdx must be each file's Idx in the manifest.
 	opts.Files = m.sources
 
-	link, err := multisession.Dial(ctx, opts.Relay, opts.RelayPass, code, multiwire.RoleSender, opts.Receivers, session.TotalSize)
+	spoolTotal := session.TotalSize
+	if opts.RouteMode == RouteModeDirect {
+		spoolTotal = 0
+	}
+	link, err := multisession.Dial(ctx, opts.Relay, opts.RelayPass, code, multiwire.RoleSender, opts.Receivers, spoolTotal)
 	if err != nil {
 		return err
 	}
@@ -92,6 +100,7 @@ type slot struct {
 	// Route state (V1d, direct.go).
 	route         Route
 	moved         bool // moved to 1-1 once already (D23: at most once)
+	queuedKind    moveKind
 	hubMeter      rateMeter
 	hubRateBefore float64
 	childCancel   context.CancelFunc // the croc child, while it runs
@@ -140,13 +149,28 @@ type sendCoordinator struct {
 	x          float64 // the sender's upload rate (D24)
 	xFrozen    bool
 	ingest     rateMeter
-	direct     int // slots on croc 1-1 now
 	checking   *slot
 	checkAt    time.Time
 	nextDecide time.Time
 	// D26: no LAN child goes back for speed before this (one at a time).
 	nextLANReturn time.Time
+	maxDirect     int
+	directQueue   []*slot
 	children      chan childEvent
+}
+
+// detachMember tears down sl's active connection, child and queue entry.
+func (s *sendCoordinator) detachMember(sl *slot) {
+	sl.cancel()
+	sl.stopChild() // D22: no croc child outlives its receiver's hub link
+	if s.checking == sl {
+		s.checking = nil
+	}
+	s.directQueue = slices.DeleteFunc(s.directQueue, func(q *slot) bool { return q == sl })
+	if sl.member != 0 {
+		delete(s.members, sl.member)
+		sl.member = 0
+	}
 }
 
 func (s *sendCoordinator) report(p PeerProgress) {
@@ -180,6 +204,10 @@ func (s *sendCoordinator) handlePeer(e peerEvent) error {
 	if e.err == nil {
 		switch msg.Type {
 		case multiwire.ControlReady:
+			if s.mode == RouteModeDirect {
+				e.err = errors.New(ReasonFailed)
+				break
+			}
 			return s.backToHub(e.id, sl, msg)
 		case multiwire.ControlDone:
 			if msg.OK == nil || !*msg.OK || !multisession.CheckDoneToken(s.session.DataKey, e.id, msg.Token) {
@@ -197,13 +225,7 @@ func (s *sendCoordinator) handlePeer(e peerEvent) error {
 			return nil
 		}
 	}
-	sl.cancel()
-	sl.stopChild() // D22: no croc child outlives its receiver's hub link
-	if s.checking == sl {
-		s.checking = nil
-	}
-	delete(s.members, e.id)
-	sl.member = 0
+	s.detachMember(sl)
 	if e.err != nil {
 		state := "failed"
 		if errors.Is(e.err, errPeerLeft) {
@@ -213,7 +235,7 @@ func (s *sendCoordinator) handlePeer(e peerEvent) error {
 		}
 		s.report(PeerProgress{ID: e.id, State: state, Reason: e.err.Error()})
 	}
-	return nil
+	return s.drainDirectQueue()
 }
 
 type uploadResult struct {
@@ -226,7 +248,7 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 	s := sendCoordinator{ctx: ctx, link: link, code: code, session: session, opts: opts,
 		slots: make(map[string]*slot), members: make(map[uint16]*slot), pending: make(map[uint16]bool),
 		peers: make(chan peerEvent), guesses: newGuessLimiter(), children: make(chan childEvent),
-		mode: opts.RouteMode, plan: opts.direct}
+		mode: opts.RouteMode, plan: opts.direct, maxDirect: opts.MaxDirect}
 	if s.mode == "" {
 		s.mode = RouteModeAuto
 	}
@@ -245,14 +267,19 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 		s.sizes = append(s.sizes, f.Size)
 	}
 
-	upload := make(chan uploadResult, 1)
+	var upload chan uploadResult
 	s.report(PeerProgress{State: "sending", Total: session.TotalSize})
-	s.workers.Go(func() {
-		n, err := StreamFiles(ctx, opts.Files, session.DataKey, func(data []byte) error {
-			return link.Send(multiwire.Frame{Type: multiwire.TypeData, Payload: data})
+	if s.mode == RouteModeDirect {
+		s.uploaded = true
+	} else {
+		upload = make(chan uploadResult, 1)
+		s.workers.Go(func() {
+			n, err := StreamFiles(ctx, opts.Files, session.DataKey, func(data []byte) error {
+				return link.Send(multiwire.Frame{Type: multiwire.TypeData, Payload: data})
+			})
+			upload <- uploadResult{n, err}
 		})
-		upload <- uploadResult{n, err}
-	})
+	}
 	joins := make(chan []byte)
 	stats := make(chan multiwire.Stats, 4)
 	linkErr := make(chan error, 1)
@@ -317,7 +344,9 @@ func sendSession(ctx context.Context, link *multisession.Link, code string, sess
 		case st := <-stats:
 			s.onStats(st, time.Now())
 		case e := <-s.children:
-			s.onChild(e)
+			if err := s.onChild(e); err != nil {
+				return err
+			}
 		case now := <-ticker.C:
 			if err := s.tick(now); err != nil {
 				return err

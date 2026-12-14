@@ -297,6 +297,11 @@
           </div>
         </div>
         <div class="fld">
+          <label for="max-direct">Số phiên croc 1-1 đồng thời</label>
+          <input class="in" id="max-direct" type="number" min="0" value="4" style="max-width:120px">
+          <div class="help">Mặc định 4; đặt 0 để không giới hạn (dùng cho Tự động và Croc 1-1).</div>
+        </div>
+        <div class="fld">
           <div class="lbl">Ai được vào phòng</div>
           <label class="route-opt"><input type="checkbox" id="approve"><div><b>Duyệt từng người nhận</b><span>Ai nhập đúng code cũng phải chờ bạn bấm Cho nhận ở đây rồi mới được nhận file. Tắt thì ai có code là nhận được ngay.</span></div></label>
         </div>
@@ -446,6 +451,8 @@ async function start(kind) {
     body.files = ui.files.map(f => f.path).join('\n');
     body.receivers = +$('receivers').value || 1;
     body.route = document.querySelector('input[name=route]:checked').value;
+    const md = $('max-direct').value.trim();
+    if (md !== '') body.maxDirect = +md;
     body.approve = $('approve').checked; localStorage.approve = body.approve ? '1' : '';
   } else {
     if (!$('out').value.trim()) { err.textContent = 'Chọn thư mục để lưu file.'; return; }

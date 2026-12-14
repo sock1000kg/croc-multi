@@ -77,6 +77,7 @@ type startReq struct {
 	Files     string `json:"files"` // one path per line
 	Receivers int    `json:"receivers"`
 	Route     string `json:"route"`
+	MaxDirect *int   `json:"maxDirect,omitempty"`
 	Approve   bool   `json:"approve"`
 	Name      string `json:"name"`
 	Out       string `json:"out"`
@@ -526,7 +527,7 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	switch req.Kind {
 	case "send":
 		var files []string
-		for _, f := range strings.Split(req.Files, "\n") {
+		for f := range strings.SplitSeq(req.Files, "\n") {
 			if f = strings.Trim(strings.TrimSpace(f), `"'`); f != "" {
 				files = append(files, expandHome(f))
 			}
@@ -544,6 +545,13 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Route != "" && req.Route != "auto" {
 			args = append(args, "--route", req.Route)
+		}
+		if req.MaxDirect != nil {
+			if *req.MaxDirect < 0 {
+				http.Error(w, "số phiên croc 1-1 đồng thời phải từ 0 trở lên", http.StatusBadRequest)
+				return
+			}
+			args = append(args, "--max-direct", strconv.Itoa(*req.MaxDirect))
 		}
 		args = append(args, files...)
 		label = fmt.Sprintf("Gửi %d mục cho tối đa %d người", len(files), req.Receivers)
@@ -746,7 +754,7 @@ var words = []string{"apple", "river", "cloud", "tiger", "lemon", "stone", "pixe
 func newCode() string {
 	n, _ := rand.Int(rand.Reader, big.NewInt(9000))
 	parts := []string{strconv.Itoa(int(n.Int64()) + 1000)}
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		k, _ := rand.Int(rand.Reader, big.NewInt(int64(len(words))))
 		parts = append(parts, words[k.Int64()])
 	}

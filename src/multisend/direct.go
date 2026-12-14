@@ -1,4 +1,4 @@
-// V1d, D20-D25: moving one receiver between the hub and a croc 1-1 child.
+// moving one receiver between the hub and a croc 1-1 child.
 // Only the coordinator goroutine calls these methods; the croc child reports
 // back through s.children.
 package multisend
@@ -6,6 +6,7 @@ package multisend
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/schollz/croc/v11/src/codephrase"
@@ -120,9 +121,6 @@ func (s *sendCoordinator) moveDirect(sl *slot, kind moveKind) error {
 		sl.sameNet, sl.lanTried = true, true
 		sl.lanCheckAt = time.Now().Add(checkAfter)
 	} else if !sl.sameNet {
-		if sl.route != RouteDirect {
-			s.direct++
-		}
 		s.xFrozen = true // D24: after the first child the hub only gets part of x
 	}
 	sl.route, sl.moved, sl.path = RouteDirect, true, ""
@@ -141,11 +139,61 @@ func (s *sendCoordinator) moveDirect(sl *slot, kind moveKind) error {
 	return nil
 }
 
+// activeDirect counts slots that currently have a running croc 1-1 child.
+func (s *sendCoordinator) activeDirect() int {
+	n := 0
+	for _, sl := range s.slots {
+		if sl.childCancel != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// internetDirect counts non-LAN slots currently on croc 1-1 (m in D23).
+func (s *sendCoordinator) internetDirect() int {
+	n := 0
+	for _, sl := range s.slots {
+		if sl.route == RouteDirect && !sl.sameNet && !sl.done && sl.member != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// enqueueOrMoveDirect starts a croc 1-1 child immediately if under maxDirect,
+// or queues sl in FIFO order until an active child finishes.
+func (s *sendCoordinator) enqueueOrMoveDirect(sl *slot, kind moveKind) error {
+	if s.maxDirect > 0 && s.activeDirect() >= s.maxDirect {
+		sl.queuedKind = kind
+		if !slices.Contains(s.directQueue, sl) {
+			s.directQueue = append(s.directQueue, sl)
+		}
+		return nil
+	}
+	return s.moveDirect(sl, kind)
+}
+
+// drainDirectQueue starts waiting slots in FIFO order while activeDirect < maxDirect.
+func (s *sendCoordinator) drainDirectQueue() error {
+	for len(s.directQueue) > 0 && (s.maxDirect <= 0 || s.activeDirect() < s.maxDirect) {
+		sl := s.directQueue[0]
+		s.directQueue = s.directQueue[1:]
+		if sl.done || sl.member == 0 {
+			continue
+		}
+		if err := s.moveDirect(sl, sl.queuedKind); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // onChild handles a status line or the exit of a slot's croc child.
-func (s *sendCoordinator) onChild(e childEvent) {
+func (s *sendCoordinator) onChild(e childEvent) error {
 	sl := e.slot
 	if e.gen != sl.gen || sl.route != RouteDirect {
-		return // a child that was already replaced or cancelled
+		return nil // a child that was already replaced or cancelled
 	}
 	if e.status != nil {
 		sl.directMeter.add(time.Now(), e.status.Bytes)
@@ -153,12 +201,13 @@ func (s *sendCoordinator) onChild(e childEvent) {
 		if sl.member != 0 && !sl.done {
 			s.report(PeerProgress{ID: sl.member, State: "receiving", Bytes: min(sl.bytesAtMove+e.status.Bytes, s.session.TotalSize), Path: sl.path})
 		}
-		return
+		return nil
 	}
 	// The child exited. Success or not, the result comes from the receiver
 	// over the hub: done (with token) or ready{direct-failed} after its own
 	// retries (D22).
 	sl.childCancel = nil
+	return s.drainDirectQueue()
 }
 
 // moveBack (D25) cancels the croc child and tells the receiver to come back;
@@ -184,8 +233,6 @@ func (s *sendCoordinator) backToHub(id uint16, sl *slot, msg multiwire.Control) 
 	if sl.sameNet {
 		// The LAN guess was wrong (D26): D23 may still move it later.
 		sl.sameNet, sl.moved, sl.lanCheckAt = false, false, time.Time{}
-	} else {
-		s.direct--
 	}
 	if s.checking == sl {
 		s.checking = nil
@@ -204,7 +251,7 @@ func (s *sendCoordinator) backToHub(id uint16, sl *slot, msg multiwire.Control) 
 	}
 	sl.backReason = ""
 	s.report(PeerProgress{ID: id, State: "started", Route: RouteHub, Total: s.session.TotalSize, Started: sl.started, Reason: reason})
-	return nil
+	return s.drainDirectQueue()
 }
 
 // onStats records one STATS report: x while it may still be measured (D24)
@@ -309,7 +356,7 @@ func (s *sendCoordinator) tick(now time.Time) error {
 			}
 		}
 	}
-	if s.mode != RouteModeAuto || !s.plan.ok || s.checking != nil || now.Before(s.nextDecide) {
+	if s.mode != RouteModeAuto || !s.plan.ok || s.checking != nil || now.Before(s.nextDecide) || (s.maxDirect > 0 && s.activeDirect() >= s.maxDirect) {
 		return nil
 	}
 	s.nextDecide = now.Add(decideEvery)
@@ -324,7 +371,7 @@ func (s *sendCoordinator) tick(now time.Time) error {
 		}
 		peers = append(peers, HubPeer{ID: id, Rate: rate, Remaining: s.session.TotalSize - sl.bytes})
 	}
-	if id, ok := pickMove(peers, s.x, s.direct, s.uploaded); ok {
+	if id, ok := pickMove(peers, s.x, s.internetDirect(), s.uploaded); ok {
 		return s.moveDirect(s.members[id], moveRate)
 	}
 	return nil
