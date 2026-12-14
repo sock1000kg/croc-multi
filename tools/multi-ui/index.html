@@ -534,13 +534,13 @@ function routeName(r) {
   return 'Croc 1-1' + (q ? ' (' + ({ lan:'LAN', direct:'trực tiếp', derp:'DERP', relay:'relay croc' }[q] || q) + ')' : '');
 }
 
-function parseSend(lines, times) {
+function parseSend(lines, times, directOnly) {
   const s = { peers:{}, order:[], total:'', totalBytes:0, uploaded:false, summary:'', bench:null, error:'', events:[] };
   const P = id => { if (!s.peers[id]) { s.peers[id] = { id:+id, name:'', addr:'', state:'auth', route:'hub', pct:0, speed:'', why:'', moved:false }; s.order.push(id); } return s.peers[id]; };
   const ev = (i, text, cls) => s.events.push({ t: times[i] || 0, text, cls });
   lines.forEach((ln, i) => {
     let m;
-    if ((m = /^Bắt đầu gửi (.+?) cho (\d+)/.exec(ln))) { s.total = m[1]; s.totalBytes = parseSize(m[1]); ev(i, `Bắt đầu tải ${m[1]} lên relay`, 'hub'); }
+    if ((m = /^Bắt đầu gửi (.+?) cho (\d+)/.exec(ln))) { s.total = m[1]; s.totalBytes = parseSize(m[1]); ev(i, directOnly ? `Bắt đầu gửi ${m[1]} (croc 1-1)` : `Bắt đầu tải ${m[1]} lên relay`, 'hub'); }
     else if ((m = /^\[(\d+)\] (.+?) đã vào, đang xác thực/.exec(ln))) { const p = P(m[1]); p.addr = m[2]; p.state = 'auth'; }
     else if ((m = /^\[(\d+)\] (.+?) sẵn sàng/.exec(ln))) {
       const p = P(m[1]); Object.assign(p, splitLabel(m[2]));
@@ -649,12 +649,12 @@ function roomSVG(j, s, peers) {
   const rowH = 66, W = 900, H = Math.max(210, rows * rowH + 30);
   const sx = 92, hx = 410, rx = 640, cy = H / 2;
   const ys = Array.from({ length: rows }, (_, i) => rows === 1 ? cy : 30 + rowH / 2 + i * ((H - 60 - rowH) / (rows - 1)));
-  const live = j.running;
+  const live = j.running, directOnly = j.route === 'direct';
   let wires = '', nodes = '';
   // sender -> relay
-  const upCls = s.uploaded || s.bench ? 'hub' : (live ? 'hub flow' : 'idle');
+  const upCls = directOnly ? 'idle' : (s.uploaded || s.bench ? 'hub' : (live ? 'hub flow' : 'idle'));
   wires += `<path class="wire ${upCls}" d="M${sx + 34} ${cy} L${hx - 52} ${cy}"/>`;
-  wires += `<text x="${(sx + hx) / 2 - 8}" y="${cy - 12}" text-anchor="middle">${s.uploaded || s.bench ? 'đã tải lên đủ' : live ? 'đang tải lên' : ''}</text>`;
+  wires += `<text x="${(sx + hx) / 2 - 8}" y="${cy - 12}" text-anchor="middle">${directOnly ? 'chỉ điều phối' : (s.uploaded || s.bench ? 'đã tải lên đủ' : live ? 'đang tải lên' : '')}</text>`;
   ys.forEach((y, i) => {
     const p = peers[i];
     if (!p) {
@@ -690,12 +690,12 @@ function roomSVG(j, s, peers) {
     + `<text class="nm" x="${sx}" y="${cy + 50}" text-anchor="middle">Người gửi</text>`
     + `<text x="${sx}" y="${cy + 66}" text-anchor="middle">${esc(s.total || '')}</text>`;
   // relay with its disk buffer
-  const fill = s.uploaded || s.bench ? 1 : (live ? 0.5 : 0);
+  const fill = directOnly ? 0 : (s.uploaded || s.bench ? 1 : (live ? 0.5 : 0));
   nodes += `<rect x="${hx - 52}" y="${cy - 40}" width="104" height="80" rx="12" fill="#fff" stroke="var(--hub)" stroke-width="2"/>`
     + `<text class="big" x="${hx}" y="${cy - 18}" text-anchor="middle">Relay</text>`
     + `<rect x="${hx - 34}" y="${cy - 4}" width="68" height="12" rx="3" fill="var(--hub-soft)"/>`
     + `<rect x="${hx - 34}" y="${cy - 4}" width="${68 * fill}" height="12" rx="3" fill="var(--hub)" style="transition:width .6s"/>`
-    + `<text x="${hx}" y="${cy + 27}" text-anchor="middle">bộ đệm đĩa</text>`
+    + `<text x="${hx}" y="${cy + 27}" text-anchor="middle">${directOnly ? 'chỉ điều phối' : 'bộ đệm đĩa'}</text>`
     + `<text x="${hx}" y="${cy + 60}" text-anchor="middle">${esc(j.relay || 'relay croc công cộng')}</text>`;
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Sơ đồ phòng: người gửi, relay và ${peers.length} người nhận">${wires}${nodes}</svg>`;
 }
@@ -717,7 +717,7 @@ function eventsHTML(events) {
 }
 
 function renderSend(j, v) {
-  const s = parseSend(v.lines, v.times);
+  const s = parseSend(v.lines, v.times, j.route === 'direct');
   const peers = s.order.map(id => s.peers[id]).filter(p => !p.replaced && p.state !== 'gone');
   // The open --approve question names one receiver still authenticating:
   // show that row as waiting for this user, with the name it asked for.
@@ -733,7 +733,7 @@ function renderSend(j, v) {
   const cmd = `croc${relayArg} --out <thư mục> --multi`;
   const failed = !j.running && j.exit !== 0 && !j.stopped;
   const failMsg = s.error || 'croc dừng với mã lỗi ' + j.exit + '. Xem nhật ký croc bên dưới.';
-  const uploadTxt = s.bench ? s.bench.ratio + '×' : s.uploaded ? (peers.some(p => isP2P(p.route)) ? '1 lần + 1-1' : '1 lần') : j.running ? 'đang tải' : '–';
+  const uploadTxt = j.route === 'direct' ? (s.bench ? s.bench.ratio + '×' : '0 B (1-1)') : (s.bench ? s.bench.ratio + '×' : s.uploaded ? (peers.some(p => isP2P(p.route)) ? '1 lần + 1-1' : '1 lần') : j.running ? 'đang tải' : '–');
   const rows = peers.map(p => {
     const [t, c] = stateMap[p.state] || [p.state, 'idle'];
     const p2p = isP2P(p.route);
