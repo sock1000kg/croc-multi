@@ -34,7 +34,7 @@ type directPlan struct {
 	ok               bool
 	reason           string   // why not, when !ok
 	paths            []string // the arguments the user gave
-	exclusions       []string // D10
+	exclusions       []string //  --exclude-file list
 	relay, relayPass string   // empty: croc's public relay (D20); tests set a local one
 }
 

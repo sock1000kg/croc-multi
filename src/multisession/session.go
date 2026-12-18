@@ -284,6 +284,7 @@ func recvEncryptedSession(ctx context.Context, l *Link, firstPayload []byte) ([]
 	if part.Total <= 0 || part.Total > maxSessionParts || part.Idx != 0 {
 		return nil, errors.New("invalid session part")
 	}
+
 	buf := append([]byte(nil), part.Bytes...)
 	for i := 1; i < part.Total; i++ {
 		frame, err := l.RecvPeer(ctx, multiwire.SenderID)
