@@ -188,6 +188,13 @@ Từ 2 dòng trên, chứng minh được ngay 4 kịch bản:
 - **Chứng minh edge case `1 + m` bản (m người cùng LAN, còn lại qua hub):**
   - *Tạo kịch bản:* chạy `--route auto` với 3 người nhận: **máy gửi + 1 máy nhận dùng Wi-Fi lớp** (chung IP công khai → LAN), **2 máy nhận còn lại dùng 4G** (khác IP → đi hub).
   - *Chứng minh:* log in đúng 2 dòng: `copies sent: 1 (-> hub)` (cho 2 máy 4G) và `copies sent: 2 (-> 1-1, ...)` (cho máy cùng Wi-Fi) → tổng `1 + 1 = 2` bản cho 3 người (ít hơn `3` bản của song song 1-1).
+- **Chứng minh phát hiện cùng mạng theo IP công khai (`sameNetwork`):**
+  - *Tạo kịch bản:* chạy `--route auto` với 2 máy nhận: 1 máy bắt chung **Wi-Fi lớp** với máy gửi, 1 máy bắt **4G**.
+  - *Chứng minh:* TUI máy gửi đã in sẵn IP công khai của từng người nhận (`[2] r1 (<IP>) sẵn sàng`); muốn in thêm IP công khai của chính máy gửi cạnh IP người nhận, chèn 1 dòng ngay trước `sameNetwork(...)` ở [`src/multisend/join.go:247`](../../src/multisend/join.go#L247):
+    ```go
+    fmt.Println("IP check: sender=", s.opts.publicHost, "receiver=", e.host, "sameNet=", sameNetwork(s.opts.publicHost, e.host))
+    ```
+    *(Hoặc không cần sửa code: gõ `curl -s ifconfig.me` trên từng máy để đối chiếu nhanh.)*
 - **Chứng minh chuyển đường động `hub ↔ croc 1-1`:**
   - *Tạo kịch bản dễ nhất tại lớp:*
     - **Tự tách LAN (D26):** dùng đúng kịch bản `1 + m` ở trên (máy gửi + 1 người nhận chung Wi-Fi lớp, 1 người nhận dùng 4G, chạy `--route auto`) → thấy TUI tự phân 1 người đi `1-1/lan`, 1 người đi `hub`.
